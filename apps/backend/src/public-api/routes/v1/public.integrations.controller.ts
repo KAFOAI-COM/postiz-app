@@ -48,6 +48,7 @@ import {
 import { getValidationSchemas } from '@gitroom/nestjs-libraries/chat/validation.schemas.helper';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { RefreshToken } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import { TikTokCreatorInfoError } from '@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error';
 import { PostValidationException } from '@gitroom/backend/api/routes/posts.validation.exception';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
 import { SuperAdminGuard } from '@gitroom/backend/services/auth/super.admin.guard';
@@ -715,6 +716,7 @@ export class PublicIntegrationsController {
       throw new HttpException({ msg: 'Tool not found' }, 404);
     }
 
+    let refreshed = false;
     while (true) {
       try {
         // @ts-ignore
@@ -727,7 +729,17 @@ export class PublicIntegrationsController {
 
         return { output: result };
       } catch (err) {
+        if (err instanceof TikTokCreatorInfoError) {
+          throw new HttpException({ msg: err.message, code: err.code }, 403);
+        }
         if (err instanceof RefreshToken) {
+          if (refreshed) {
+            throw new HttpException(
+              { msg: 'Provider rejected refreshed credentials; reconnect the channel', code: 'reconnect_required' },
+              401
+            );
+          }
+          refreshed = true;
           const data = await this._refreshIntegrationService.refresh(
             getIntegration
           );

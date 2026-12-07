@@ -1,29 +1,12 @@
+import { TikTokCreatorInfoError } from '../../libraries/nestjs-libraries/src/integrations/social/tiktok.creator-info.error';
 import 'reflect-metadata';
 
 // Keep these read-only provider tests independent of Prisma, Redis, Temporal
 // workers and every unrelated social-platform SDK in the application.
+jest.mock('sharp', () => jest.fn(), { virtual: true });
 jest.mock(
-  '@gitroom/nestjs-libraries/integrations/social.abstract',
-  () => {
-    class ProviderFailure extends Error {
-      details: unknown;
-      constructor(
-        identifier: string,
-        json: string,
-        body: unknown,
-        message: string,
-      ) {
-        super(message);
-        this.details = { identifier, json, body };
-      }
-    }
-    return {
-      SocialAbstract: class {},
-      BadBody: class extends ProviderFailure {},
-      Disconnect: class extends ProviderFailure {},
-      RefreshToken: class extends ProviderFailure {},
-    };
-  },
+  '@gitroom/nestjs-libraries/temporal/temporal.heartbeat',
+  () => ({ setHeartbeatDetails: jest.fn() }),
   { virtual: true },
 );
 jest.mock('dayjs', () => jest.fn(), { virtual: true });
@@ -137,15 +120,40 @@ describe('TikTok public creatorInfo Tool', () => {
     },
   );
 
+  it.each(['scope_not_authorized', 'rate_limit_exceeded'])(
+    'fails without a refresh loop for %s',
+    async (code) => {
+      reply(undefined, 200, code);
+      await expect(
+        new TiktokProvider().creatorInfo('token'),
+      ).rejects.toBeInstanceOf(BadBody);
+    },
+  );
+
   it.each([
-    'scope_not_authorized',
-    'rate_limit_exceeded',
+    'spam_risk_too_many_posts',
+    'spam_risk_user_banned_from_posting',
     'reached_active_user_cap',
-  ])('fails without a refresh loop for %s', async (code) => {
-    reply(undefined, 200, code);
-    await expect(
-      new TiktokProvider().creatorInfo('token'),
-    ).rejects.toBeInstanceOf(BadBody);
+  ])(
+    'returns a fixed posting restriction for %s without an upstream message',
+    async (code) => {
+      reply(undefined, 200, code);
+      const error = await new TiktokProvider()
+        .creatorInfo('token')
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(TikTokCreatorInfoError);
+      expect(error.code).toBe(code);
+      expect(error.message).toMatch(/does not allow/);
+      expect(error.message).not.toMatch(/try again/);
+    },
+  );
+
+  it('keeps restrictions available when the avatar is empty', async () => {
+    reply({ ...creator, creator_avatar_url: '' });
+    expect(await new TiktokProvider().creatorInfo('token')).toEqual({
+      ...creator,
+      creator_avatar_url: '',
+    });
   });
 
   it('does not request token refresh for HTTP 401 scope_not_authorized', async () => {

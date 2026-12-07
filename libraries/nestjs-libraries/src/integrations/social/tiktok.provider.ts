@@ -23,6 +23,7 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
+import { TikTokCreatorInfoError, isTikTokPostingRestriction } from '@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error';
 
 export interface TikTokCreatorInfo {
   creator_nickname: string;
@@ -473,6 +474,9 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
         'TikTok access token expired',
       );
     }
+    if (isTikTokPostingRestriction(payload?.error?.code)) {
+      throw new TikTokCreatorInfoError(payload.error.code);
+    }
     if (!response.ok || payload?.error?.code !== 'ok') {
       throw unavailable();
     }
@@ -495,13 +499,16 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     ) {
       throw unavailable();
     }
-    try {
-      const avatar = new URL(data.creator_avatar_url);
+    if (data.creator_avatar_url) {
+      let avatar: URL;
+      try {
+        avatar = new URL(data.creator_avatar_url);
+      } catch {
+        throw unavailable();
+      }
       if (avatar.protocol !== 'https:' || avatar.username || avatar.password) {
         throw unavailable();
       }
-    } catch {
-      throw unavailable();
     }
 
     // Explicit projection: no tokens, upstream errors or extra profile fields.
