@@ -81,6 +81,7 @@ describe('TikTok public creatorInfo Tool', () => {
       'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
       expect.objectContaining({
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json; charset=UTF-8',
           Authorization: 'Bearer stored-test-token',
@@ -254,6 +255,8 @@ describe('TikTok public creatorInfo Tool', () => {
 describe('TikTok verified-prefix transfer selection', () => {
   const previousPrefix = process.env.TIKTOK_PULL_FROM_URL_PREFIX;
   beforeEach(() => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    (TiktokProvider as any).invalidPullPrefixWarned = false;
     process.env.TIKTOK_PULL_FROM_URL_PREFIX = 'https://media.example/uploads/';
   });
   afterEach(() => {
@@ -442,6 +445,34 @@ describe('TikTok verified-prefix transfer selection', () => {
     expect(init).toHaveBeenCalledTimes(1);
     expect(mediaSize).not.toHaveBeenCalled();
     expect(uploadBytes).not.toHaveBeenCalled();
+  });
+
+  it('warns once for invalid configuration without logging its value', async () => {
+    const secret =
+      'http://user:private-marker@media.example/uploads/?private-marker';
+    process.env.TIKTOK_PULL_FROM_URL_PREFIX = secret;
+    for (let i = 0; i < 2; i++) {
+      const { provider, post } = posting(
+        'https://media.example/uploads/video.mp4',
+      );
+      await provider.postPending('channel', 'token', [post] as any, {} as any);
+    }
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.stringify((console.warn as jest.Mock).mock.calls),
+    ).not.toContain('private-marker');
+    expect(
+      JSON.stringify((console.warn as jest.Mock).mock.calls),
+    ).not.toContain(secret);
+  });
+
+  it('gives actionable ownership-verification guidance without echoing a URL', () => {
+    const result = new TiktokProvider().handleErrors(
+      '{"error":{"code":"url_ownership_unverified"}}',
+    );
+    expect(result?.value).toContain('verify it in the developer console');
+    expect(result?.value).toContain('publicly accessible');
+    expect(result?.value).not.toContain('upload the picture/video to Postiz');
   });
 
   it('preserves photo PULL_FROM_URL behavior without a configured prefix', async () => {

@@ -252,7 +252,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       return {
         type: 'bad-body' as const,
         value:
-          'You have to upload the picture/video to Postiz when sending a URL',
+          'TikTok has not verified the media URL prefix; verify it in the developer console and make the media publicly accessible',
       };
     }
 
@@ -931,37 +931,57 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private static invalidPullPrefixWarned = false;
+
+  private warnInvalidPullPrefix() {
+    if (!TiktokProvider.invalidPullPrefixWarned) {
+      TiktokProvider.invalidPullPrefixWarned = true;
+      // A rejected value can contain credentials/query secrets: never log it.
+      console.warn(
+        'TIKTOK_PULL_FROM_URL_PREFIX is invalid; videos will use FILE_UPLOAD'
+      );
+    }
+  }
+
   private isVerifiedPullUrl(path: string): boolean {
     const configuredPrefix = process.env.TIKTOK_PULL_FROM_URL_PREFIX;
-    if (!configuredPrefix || !path?.startsWith(configuredPrefix)) {
+    if (!configuredPrefix) return false;
+    let prefix: URL;
+    try {
+      prefix = new URL(configuredPrefix);
+    } catch {
+      this.warnInvalidPullPrefix();
       return false;
     }
+    if (
+      prefix.protocol !== 'https:' ||
+      (prefix.href !== configuredPrefix &&
+        prefix.href !== `${configuredPrefix}/`) ||
+      prefix.username ||
+      prefix.password ||
+      prefix.search ||
+      prefix.hash
+    ) {
+      this.warnInvalidPullPrefix();
+      return false;
+    }
+    if (!path?.startsWith(configuredPrefix)) return false;
     try {
-      const prefix = new URL(configuredPrefix);
       const media = new URL(path);
       if (
-        prefix.protocol !== 'https:' ||
-        (prefix.href !== configuredPrefix &&
-          prefix.href !== `${configuredPrefix}/`) ||
         media.protocol !== 'https:' ||
-        prefix.username ||
-        prefix.password ||
-        prefix.search ||
-        prefix.hash ||
         media.username ||
         media.password ||
         media.hash ||
         prefix.origin !== media.origin
-      ) {
+      )
         return false;
-      }
-      // A prefix without a final slash still means that directory, never a
-      // similarly named sibling path or a lookalike hostname.
       const directory = prefix.pathname.endsWith('/')
         ? prefix.pathname
         : `${prefix.pathname}/`;
       return (
-        media.pathname === prefix.pathname || media.pathname.startsWith(directory)
+        media.pathname === prefix.pathname ||
+        media.pathname.startsWith(directory)
       );
     } catch {
       return false;

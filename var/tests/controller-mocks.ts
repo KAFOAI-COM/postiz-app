@@ -28,7 +28,6 @@ export function loadController(
   const preserve = new Set([
     '@gitroom/nestjs-libraries/integrations/social.abstract',
     '@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error',
-    '@gitroom/nestjs-libraries/integrations/oauth-return-flow',
   ]);
   for (const match of readFileSync(path, 'utf8').matchAll(
     /from ['"]([^'"]+)['"]/g,
