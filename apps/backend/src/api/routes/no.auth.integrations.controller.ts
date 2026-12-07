@@ -10,7 +10,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { Response } from 'express';
-import { consumeOAuthReturnFlow, oauthReturnRedirect, OAuthReturnContext } from '@gitroom/nestjs-libraries/integrations/oauth-return-flow';
+import { consumeOAuthReturnFlow, oauthReturnRedirect, OAuthReturnContext, OAuthMissingScopesError } from '@gitroom/nestjs-libraries/integrations/oauth-return-flow';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { ConnectIntegrationDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.integration.dto';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
@@ -90,10 +90,10 @@ export class NoAuthIntegrationsController {
           result.id
         )
       );
-    } catch {
+    } catch (error) {
       return response.redirect(
         303,
-        oauthReturnRedirect(context, 'connection_failed')
+        oauthReturnRedirect(context, error instanceof OAuthMissingScopesError ? 'missing_scopes' : 'connection_failed')
       );
     }
   }
@@ -157,6 +157,7 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`onboarding:${body.state}`);
     }
 
+    let missingScopes = false;
     const {
       error,
       accessToken,
@@ -224,6 +225,7 @@ export class NoAuthIntegrationsController {
         return res(auth);
       } catch (err) {
         if (err instanceof NotEnoughScopes) {
+          missingScopes = true;
           return res({
             error: err.message,
             accessToken: '',
@@ -248,7 +250,9 @@ export class NoAuthIntegrationsController {
       }
     });
 
+    if (context && missingScopes) throw new OAuthMissingScopesError();
     if (error) {
+      if (context) throw new Error('Authentication failed');
       throw new NotEnoughScopes(error);
     }
 

@@ -1,3 +1,5 @@
+import * as OAuthReturnFlow from '../../libraries/nestjs-libraries/src/integrations/oauth-return-flow';
+import { NotEnoughScopes } from '../../libraries/nestjs-libraries/src/integrations/social.abstract';
 import 'reflect-metadata';
 jest.mock('sharp', () => jest.fn(), { virtual: true });
 jest.mock('@gitroom/helpers/utils/timer', () => ({ timer: jest.fn() }), {
@@ -60,6 +62,7 @@ const manager = {
   getSocialIntegration: () => provider,
 };
 const overrides = {
+  '@gitroom/nestjs-libraries/integrations/oauth-return-flow': OAuthReturnFlow,
   '@gitroom/nestjs-libraries/integrations/integration.missing.scopes': {
     NotEnoughScopesFilter: class {},
   },
@@ -552,4 +555,28 @@ it('allows provider login for an explicit server connect while leaving legacy pr
   });
   expect(legacy.mode).toBeUndefined();
   expect(new URL(legacy.url).searchParams.get('prompt')).toBe('none');
+});
+
+it('returns a fixed missing_scopes status without the provider message', async () => {
+  const f = fixture();
+  const { state } = await start(f);
+  const res = response();
+  provider.authenticate.mockRejectedValue(
+    new NotEnoughScopes('SECRET-provider-details'),
+  );
+  await f.callback.returnSocialMedia('tiktok', state, 'code', undefined, res);
+  expect(new URL(res.location).search).toBe('?status=missing_scopes');
+  expect(res.location).not.toContain('SECRET');
+  expect(f.integrations.createOrUpdateIntegration).not.toHaveBeenCalled();
+});
+it('fails before issuing a consent URL if atomic state support is unavailable', async () => {
+  const f = fixture();
+  const original = store.getdel;
+  try {
+    store.getdel = undefined as any;
+    await expect(start(f)).rejects.toMatchObject({ status: 500 });
+    expect(store.set).not.toHaveBeenCalled();
+  } finally {
+    store.getdel = original;
+  }
 });

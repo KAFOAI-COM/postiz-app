@@ -63,6 +63,8 @@ export async function createOAuthReturnFlow(
   context: Omit<OAuthReturnContext, 'redirectUri'>,
   authUrl: string,
 ) {
+  if (typeof store.getdel !== 'function')
+    throw new Error('Atomic Redis state is required');
   if (!(OAUTH_RETURN_PROVIDERS as readonly string[]).includes(context.provider))
     throw new Error('unsupported_return_provider');
   const returnUrl = validateOAuthReturnUrl(context.returnUrl);
@@ -126,7 +128,11 @@ export async function consumeOAuthReturnFlow(
   }
 }
 export type OAuthReturnStatus =
-  'connected' | 'selection_required' | 'denied' | 'connection_failed';
+  | 'connected'
+  | 'selection_required'
+  | 'denied'
+  | 'connection_failed'
+  | 'missing_scopes';
 export function oauthReturnRedirect(
   context: OAuthReturnContext,
   status: OAuthReturnStatus,
@@ -142,4 +148,10 @@ export function oauthReturnRedirect(
   )
     target.searchParams.set('integration_id', integrationId);
   return target.href;
+}
+
+export class OAuthMissingScopesError extends Error {
+  constructor() {
+    super('Required provider permissions were not granted');
+  }
 }
