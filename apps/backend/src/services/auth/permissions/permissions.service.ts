@@ -41,7 +41,8 @@ export class PermissionsService {
     created_at: Date,
     permission: 'USER' | 'ADMIN' | 'SUPERADMIN',
     requestedPermission: Array<[AuthorizationActions, Sections]>,
-    refreshChannelId?: string
+    refreshChannelId?: string,
+    refreshById = false
   ) {
     const { can, build } = new AbilityBuilder<
       Ability<[AuthorizationActions, Sections]>
@@ -69,11 +70,9 @@ export class PermissionsService {
         // Refreshing an existing channel doesn't add a new one, so skip the limit check
         // but only if the channel actually belongs to this org
         if (refreshChannelId) {
-          const existingIntegration =
-            await this._integrationService.getIntegrationByInternalId(
-              orgId,
-              refreshChannelId
-            );
+          const existingIntegration = refreshById
+            ? await this._integrationService.getIntegrationById(orgId, refreshChannelId)
+            : await this._integrationService.getIntegrationByInternalId(orgId, refreshChannelId);
           if (existingIntegration) {
             can(action, section);
             continue;

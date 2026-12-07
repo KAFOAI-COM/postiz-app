@@ -3,6 +3,8 @@ module.exports = {
   testEnvironment: 'node',
   testMatch: ['<rootDir>/var/tests/*.spec.ts'],
   moduleNameMapper: {
+    '^@gitroom/nestjs-libraries/integrations/oauth-return-flow$':
+      '<rootDir>/libraries/nestjs-libraries/src/integrations/oauth-return-flow.ts',
     '^@gitroom/nestjs-libraries/integrations/social.abstract$':
       '<rootDir>/libraries/nestjs-libraries/src/integrations/social.abstract.ts',
     '^@gitroom/nestjs-libraries/integrations/dashboard.function.decorator$':

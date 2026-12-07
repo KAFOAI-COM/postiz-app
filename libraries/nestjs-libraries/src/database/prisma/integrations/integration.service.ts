@@ -116,8 +116,8 @@ export class IntegrationService {
     const uploadedPicture = picture
       ? picture?.indexOf('imagedelivery.net') > -1
         ? picture
-        : await this.storage.uploadSimple(picture).catch((err) => {
-            console.log('Failed to upload profile picture:', picture, err);
+        : await this.storage.uploadSimple(picture).catch(() => {
+            console.log('Failed to upload profile picture');
             return undefined;
           })
       : undefined;

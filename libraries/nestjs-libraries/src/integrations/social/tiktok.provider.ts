@@ -377,6 +377,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     code: string;
     codeVerifier: string;
     refresh?: string;
+    redirectUri?: string;
   }) {
     const value = {
       client_key: process.env.TIKTOK_CLIENT_ID!,
@@ -384,11 +385,13 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       code: params.code,
       grant_type: 'authorization_code',
       code_verifier: params.codeVerifier,
-      redirect_uri: `${
-        process?.env?.FRONTEND_URL?.indexOf('https') === -1
-          ? 'https://redirectmeto.com/'
-          : ''
-      }${process?.env?.FRONTEND_URL}/integrations/social/tiktok`,
+      redirect_uri:
+        params.redirectUri ||
+        `${
+          process?.env?.FRONTEND_URL?.indexOf('https') === -1
+            ? 'https://redirectmeto.com/'
+            : ''
+        }${process?.env?.FRONTEND_URL}/integrations/social/tiktok`,
     };
 
     const { access_token, refresh_token, scope } = await (

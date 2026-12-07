@@ -45,9 +45,12 @@ export class PoliciesGuard implements CanActivate {
     const { org }: { org: Organization } = request;
 
     const refreshChannelId = typeof request.query?.refresh === 'string' ? request.query.refresh : undefined;
+    const refreshById = request.method === 'GET' &&
+      /^\/(?:api\/)?public\/v1\/social\//.test(request.path) &&
+      typeof request.query?.return_url === 'string';
 
     // @ts-ignore
-    const ability = await this._authorizationService.check(org.id, org.createdAt, org.users[0].role, policyHandlers, refreshChannelId);
+    const ability = await this._authorizationService.check(org.id, org.createdAt, org.users[0].role, policyHandlers, refreshChannelId, refreshById);
 
     const item = policyHandlers.find(
       (handler) => !this.execPolicyHandler(handler, ability)

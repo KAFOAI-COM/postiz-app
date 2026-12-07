@@ -198,15 +198,17 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     code: string;
     codeVerifier: string;
     refresh?: string;
+    redirectUri?: string;
   }) {
     const body = new URLSearchParams();
     body.append('grant_type', 'authorization_code');
     body.append('code', params.code);
     body.append(
       'redirect_uri',
-      `${process.env.FRONTEND_URL}/integrations/social/linkedin${
-        params.refresh ? `?refresh=${params.refresh}` : ''
-      }`
+      params.redirectUri ||
+        `${process.env.FRONTEND_URL}/integrations/social/linkedin${
+          params.refresh ? `?refresh=${params.refresh}` : ''
+        }`
     );
     body.append('client_id', process.env.LINKEDIN_CLIENT_ID!);
     body.append('client_secret', process.env.LINKEDIN_CLIENT_SECRET!);

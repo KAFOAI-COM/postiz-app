@@ -11,6 +11,8 @@ export interface IAuthenticator {
       code: string;
       codeVerifier: string;
       refresh?: string;
+      // Set only by the server-side, state-bound OAuth return flow.
+      redirectUri?: string;
     },
     clientInformation?: ClientInformation
   ): Promise<AuthTokenDetails | string>;
