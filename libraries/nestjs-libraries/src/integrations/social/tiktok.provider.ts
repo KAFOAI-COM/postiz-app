@@ -22,6 +22,19 @@ import { createReadStream } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
+import { TikTokCreatorInfoError, isTikTokPostingRestriction } from '@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error';
+
+export interface TikTokCreatorInfo {
+  creator_nickname: string;
+  creator_avatar_url: string;
+  privacy_level_options: string[];
+  comment_disabled: boolean;
+  duet_disabled: boolean;
+  stitch_disabled: boolean;
+  max_video_post_duration_sec: number;
+}
+
 
 @Rules(
   [
@@ -239,7 +252,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       return {
         type: 'bad-body' as const,
         value:
-          'You have to upload the picture/video to Postiz when sending a URL',
+          'TikTok has not verified the media URL prefix; verify it in the developer console and make the media publicly accessible',
       };
     }
 
@@ -414,6 +427,107 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       expiresIn: dayjs().add(23, 'hours').unix() - dayjs().unix(),
       picture: avatar_url,
       username: username,
+    };
+  }
+
+  @Tool({
+    description:
+      'Get fresh TikTok creator identity, available privacy options, interaction restrictions and maximum video duration before composing a post',
+    dataSchema: [],
+  })
+  async creatorInfo(accessToken: string): Promise<TikTokCreatorInfo> {
+    // Never put the upstream body, request headers or token in failure details.
+    const unavailable = () =>
+      new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'TikTok creator information is unavailable; please try again',
+      );
+    let response: Response;
+    let payload: any;
+    try {
+      response = await fetch(
+        'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
+        {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json; charset=UTF-8',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      payload = await response.json();
+    } catch {
+      throw unavailable();
+    }
+
+    if (payload?.error?.code === 'access_token_invalid') {
+      // The public integration-trigger wrapper refreshes the stored channel
+      // token and retries this read. Scope/rate-limit failures must not refresh.
+      throw new RefreshToken(
+        this.identifier,
+        '{}',
+        '{}',
+        'TikTok access token expired',
+      );
+    }
+    if (isTikTokPostingRestriction(payload?.error?.code)) {
+      throw new TikTokCreatorInfoError(payload.error.code);
+    }
+    if (!response.ok || payload?.error?.code !== 'ok') {
+      throw unavailable();
+    }
+
+    const data = payload?.data;
+    if (
+      !data ||
+      typeof data.creator_nickname !== 'string' ||
+      typeof data.creator_avatar_url !== 'string' ||
+      !Array.isArray(data.privacy_level_options) ||
+      !data.privacy_level_options.every(
+        (value: unknown) => typeof value === 'string',
+      ) ||
+      typeof data.comment_disabled !== 'boolean' ||
+      typeof data.duet_disabled !== 'boolean' ||
+      typeof data.stitch_disabled !== 'boolean' ||
+      !Number.isInteger(data.max_video_post_duration_sec) ||
+      data.max_video_post_duration_sec <= 0 ||
+      data.max_video_post_duration_sec > 2_147_483_647
+    ) {
+      throw unavailable();
+    }
+    if (data.creator_avatar_url) {
+      let avatar: URL;
+      try {
+        avatar = new URL(data.creator_avatar_url);
+      } catch {
+        throw unavailable();
+      }
+      if (avatar.protocol !== 'https:' || avatar.username || avatar.password) {
+        throw unavailable();
+      }
+    }
+
+    // Explicit projection: no tokens, upstream errors or extra profile fields.
+    return {
+      creator_nickname: data.creator_nickname,
+      creator_avatar_url: data.creator_avatar_url,
+      privacy_level_options: data.privacy_level_options.filter(
+        (value: string) =>
+          [
+            'PUBLIC_TO_EVERYONE',
+            'MUTUAL_FOLLOW_FRIENDS',
+            'FOLLOWER_OF_CREATOR',
+            'SELF_ONLY',
+          ].includes(value),
+      ),
+      comment_disabled: data.comment_disabled,
+      duet_disabled: data.duet_disabled,
+      stitch_disabled: data.stitch_disabled,
+      max_video_post_duration_sec: data.max_video_post_duration_sec,
     };
   }
 
@@ -710,7 +824,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
   // }
 
   // ---------------------------------------------------------------------------
-  // NEW FILE_UPLOAD IMPLEMENTATION (no PULL_FROM_URL for videos)
+  // Verified hosted videos use PULL_FROM_URL; other videos use FILE_UPLOAD.
   // ---------------------------------------------------------------------------
   // TikTok video chunk constraints: a chunk must be between 5MB and 64MB.
   // When the whole file fits in a single chunk (<= 64MB) we upload it in one
@@ -814,9 +928,67 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private static invalidPullPrefixWarned = false;
+
+  private warnInvalidPullPrefix() {
+    if (!TiktokProvider.invalidPullPrefixWarned) {
+      TiktokProvider.invalidPullPrefixWarned = true;
+      // A rejected value can contain credentials/query secrets: never log it.
+      console.warn(
+        'TIKTOK_PULL_FROM_URL_PREFIX is invalid; videos will use FILE_UPLOAD'
+      );
+    }
+  }
+
+  private isVerifiedPullUrl(path: string): boolean {
+    const configuredPrefix = process.env.TIKTOK_PULL_FROM_URL_PREFIX;
+    if (!configuredPrefix) return false;
+    let prefix: URL;
+    try {
+      prefix = new URL(configuredPrefix);
+    } catch {
+      this.warnInvalidPullPrefix();
+      return false;
+    }
+    if (
+      prefix.protocol !== 'https:' ||
+      (prefix.href !== configuredPrefix &&
+        prefix.href !== `${configuredPrefix}/`) ||
+      prefix.username ||
+      prefix.password ||
+      prefix.search ||
+      prefix.hash
+    ) {
+      this.warnInvalidPullPrefix();
+      return false;
+    }
+    if (!path?.startsWith(configuredPrefix)) return false;
+    try {
+      const media = new URL(path);
+      if (
+        media.protocol !== 'https:' ||
+        media.username ||
+        media.password ||
+        media.hash ||
+        prefix.origin !== media.origin
+      )
+        return false;
+      const directory = prefix.pathname.endsWith('/')
+        ? prefix.pathname
+        : `${prefix.pathname}/`;
+      return (
+        media.pathname === prefix.pathname ||
+        media.pathname.startsWith(directory)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private buildTikokSourceInfoBody(
     firstPost: PostDetails<TikTokDto>,
-    videoSize?: number
+    videoSize?: number,
+    pullVideo = false
   ) {
     const isPhoto = !hasExtension(firstPost?.media?.[0]?.path, 'mp4');
 
@@ -833,6 +1005,15 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
           source: 'PULL_FROM_URL',
           photo_cover_index: 0,
           photo_images: firstPost.media?.map((p) => p.path),
+        },
+      };
+    }
+
+    if (pullVideo) {
+      return {
+        source_info: {
+          source: 'PULL_FROM_URL',
+          video_url: firstPost.media[0].path,
         },
       };
     }
@@ -859,12 +1040,14 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     const isPhoto = !hasExtension(firstPost?.media?.[0]?.path, 'mp4');
     const videoPath = firstPost?.media?.[0]?.path!;
 
-    // For videos we only need the total size up front (HEAD / statSync) so we
-    // can init the upload; the bytes themselves are streamed later, never fully
-    // loaded into memory.
-    const videoSize = isPhoto
-      ? undefined
-      : await this.mediaSize(videoPath, 'tiktok-error-upload');
+    const pullVideo = !isPhoto && this.isVerifiedPullUrl(videoPath);
+
+    // Verified hosted videos go directly to TikTok by URL, with no server-side
+    // HEAD or download. Only the FILE_UPLOAD fallback needs the byte size.
+    const videoSize =
+      isPhoto || pullVideo
+        ? undefined
+        : await this.mediaSize(videoPath, 'tiktok-error-upload');
 
     const {
       data: { publish_id, upload_url },
@@ -882,14 +1065,14 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
           },
           body: JSON.stringify({
             ...this.buildTikokPostInfoBody(firstPost),
-            ...this.buildTikokSourceInfoBody(firstPost, videoSize),
+            ...this.buildTikokSourceInfoBody(firstPost, videoSize, pullVideo),
           }),
         }
       )
     ).json();
 
-    // Videos: stream the bytes to the upload_url returned by the init call.
-    if (!isPhoto && upload_url && videoSize) {
+    // Do not upload bytes for a URL pull, even if a response includes an upload URL.
+    if (!isPhoto && !pullVideo && upload_url && videoSize) {
       try {
         await this.uploadTikTokVideoBytes(
           upload_url,

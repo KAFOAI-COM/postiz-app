@@ -37,7 +37,8 @@
     "docker-build": "./var/docker/docker-build.sh",
     "docker-create": "./var/docker/docker-create.sh",
     "postinstall": "pnpm run prisma-generate",
-    "test": "jest --coverage --detectOpenHandles --reporters=default --reporters=jest-junit"
+    "test": "jest --coverage --detectOpenHandles --reporters=default --reporters=jest-junit",
+    "test:tiktok-creator-info": "jest --config var/tests/jest.tiktok-creator-info.config.cjs --runInBand"
   },
   "dependencies": {
     "@ag-ui/mastra": "^1.1.4",
