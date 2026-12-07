@@ -817,7 +817,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
   // }
 
   // ---------------------------------------------------------------------------
-  // NEW FILE_UPLOAD IMPLEMENTATION (no PULL_FROM_URL for videos)
+  // Verified hosted videos use PULL_FROM_URL; other videos use FILE_UPLOAD.
   // ---------------------------------------------------------------------------
   // TikTok video chunk constraints: a chunk must be between 5MB and 64MB.
   // When the whole file fits in a single chunk (<= 64MB) we upload it in one
@@ -921,9 +921,47 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private isVerifiedPullUrl(path: string): boolean {
+    const configuredPrefix = process.env.TIKTOK_PULL_FROM_URL_PREFIX;
+    if (!configuredPrefix || !path?.startsWith(configuredPrefix)) {
+      return false;
+    }
+    try {
+      const prefix = new URL(configuredPrefix);
+      const media = new URL(path);
+      if (
+        prefix.protocol !== 'https:' ||
+        (prefix.href !== configuredPrefix &&
+          prefix.href !== `${configuredPrefix}/`) ||
+        media.protocol !== 'https:' ||
+        prefix.username ||
+        prefix.password ||
+        prefix.search ||
+        prefix.hash ||
+        media.username ||
+        media.password ||
+        media.hash ||
+        prefix.origin !== media.origin
+      ) {
+        return false;
+      }
+      // A prefix without a final slash still means that directory, never a
+      // similarly named sibling path or a lookalike hostname.
+      const directory = prefix.pathname.endsWith('/')
+        ? prefix.pathname
+        : `${prefix.pathname}/`;
+      return (
+        media.pathname === prefix.pathname || media.pathname.startsWith(directory)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private buildTikokSourceInfoBody(
     firstPost: PostDetails<TikTokDto>,
-    videoSize?: number
+    videoSize?: number,
+    pullVideo = false
   ) {
     const isPhoto = !hasExtension(firstPost?.media?.[0]?.path, 'mp4');
 
@@ -940,6 +978,15 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
           source: 'PULL_FROM_URL',
           photo_cover_index: 0,
           photo_images: firstPost.media?.map((p) => p.path),
+        },
+      };
+    }
+
+    if (pullVideo) {
+      return {
+        source_info: {
+          source: 'PULL_FROM_URL',
+          video_url: firstPost.media[0].path,
         },
       };
     }
@@ -966,12 +1013,14 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     const isPhoto = !hasExtension(firstPost?.media?.[0]?.path, 'mp4');
     const videoPath = firstPost?.media?.[0]?.path!;
 
-    // For videos we only need the total size up front (HEAD / statSync) so we
-    // can init the upload; the bytes themselves are streamed later, never fully
-    // loaded into memory.
-    const videoSize = isPhoto
-      ? undefined
-      : await this.mediaSize(videoPath, 'tiktok-error-upload');
+    const pullVideo = !isPhoto && this.isVerifiedPullUrl(videoPath);
+
+    // Verified hosted videos go directly to TikTok by URL, with no server-side
+    // HEAD or download. Only the FILE_UPLOAD fallback needs the byte size.
+    const videoSize =
+      isPhoto || pullVideo
+        ? undefined
+        : await this.mediaSize(videoPath, 'tiktok-error-upload');
 
     const {
       data: { publish_id, upload_url },
@@ -989,14 +1038,14 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
           },
           body: JSON.stringify({
             ...this.buildTikokPostInfoBody(firstPost),
-            ...this.buildTikokSourceInfoBody(firstPost, videoSize),
+            ...this.buildTikokSourceInfoBody(firstPost, videoSize, pullVideo),
           }),
         }
       )
     ).json();
 
-    // Videos: stream the bytes to the upload_url returned by the init call.
-    if (!isPhoto && upload_url && videoSize) {
+    // Do not upload bytes for a URL pull, even if a response includes an upload URL.
+    if (!isPhoto && !pullVideo && upload_url && videoSize) {
       try {
         await this.uploadTikTokVideoBytes(
           upload_url,

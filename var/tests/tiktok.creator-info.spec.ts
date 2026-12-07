@@ -36,9 +36,6 @@ jest.mock(
   { virtual: true },
 );
 jest.mock('@gitroom/helpers/utils/timer', () => ({}), { virtual: true });
-jest.mock('@gitroom/helpers/utils/has.extension', () => ({}), {
-  virtual: true,
-});
 jest.mock(
   '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher',
   () => ({}),
@@ -209,4 +206,219 @@ describe('TikTok public creatorInfo Tool', () => {
       expect(JSON.stringify(error)).not.toContain(secret);
     },
   );
+});
+
+// Exercise the real postPending request shape and pending-status contract; only
+// network, media-size and byte-upload boundaries are replaced.
+describe('TikTok verified-prefix transfer selection', () => {
+  const previousPrefix = process.env.TIKTOK_PULL_FROM_URL_PREFIX;
+  beforeEach(() => {
+    process.env.TIKTOK_PULL_FROM_URL_PREFIX = 'https://media.example/uploads/';
+  });
+  afterEach(() => {
+    if (previousPrefix === undefined)
+      delete process.env.TIKTOK_PULL_FROM_URL_PREFIX;
+    else process.env.TIKTOK_PULL_FROM_URL_PREFIX = previousPrefix;
+  });
+
+  function posting(path: string, method = 'DIRECT_POST') {
+    const provider = new TiktokProvider();
+    const mediaSize = jest.fn().mockResolvedValue(17);
+    const uploadBytes = jest.fn().mockResolvedValue(undefined);
+    const init = jest.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            publish_id: 'publish-test',
+            upload_url: 'https://upload.example/video',
+          },
+        }),
+      ),
+    );
+    Object.assign(provider, {
+      mediaSize,
+      uploadTikTokVideoBytes: uploadBytes,
+      fetch: init,
+      assetBoolean: (value: unknown) => value === true || value === 'true',
+    });
+    const post = {
+      id: 'post-test',
+      message: 'Caption',
+      media: [{ path }],
+      settings: {
+        content_posting_method: method,
+        privacy_level: 'SELF_ONLY',
+        duet: false,
+        stitch: false,
+        comment: true,
+        autoAddMusic: 'no',
+        brand_content_toggle: false,
+        brand_organic_toggle: false,
+      },
+    };
+    return { provider, mediaSize, uploadBytes, init, post };
+  }
+
+  it.each(['DIRECT_POST', 'UPLOAD'])(
+    'pulls a verified hosted video without HEAD/download/byte upload for %s',
+    async (method) => {
+      const path =
+        'https://media.example/uploads/2026/12/07/video.mp4?version=1';
+      const { provider, mediaSize, uploadBytes, init, post } = posting(
+        path,
+        method,
+      );
+      const result = await provider.postPending(
+        'channel',
+        'stored-token',
+        [post] as any,
+        {} as any,
+      );
+      const request = init.mock.calls[0];
+      expect(request[0]).toBe(
+        'https://open.tiktokapis.com/v2/post/publish' +
+          (method === 'UPLOAD' ? '/inbox/video/init/' : '/video/init/'),
+      );
+      expect(JSON.parse(request[1].body).source_info).toEqual({
+        source: 'PULL_FROM_URL',
+        video_url: path,
+      });
+      expect(mediaSize).not.toHaveBeenCalled();
+      expect(uploadBytes).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(result[0]).toEqual(
+        expect.objectContaining({
+          status: 'pending',
+          pendingData: { publishId: 'publish-test' },
+        }),
+      );
+    },
+  );
+
+  it.each([
+    [undefined, 'https://media.example/uploads/video.mp4'],
+    ['', 'https://media.example/uploads/video.mp4'],
+    ['not-a-url', 'https://media.example/uploads/video.mp4'],
+    ['http://media.example/uploads/', 'http://media.example/uploads/video.mp4'],
+    [
+      'https://media.example/uploads/',
+      'https://other.example/uploads/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/',
+      'https://media.example.evil/uploads/video.mp4',
+    ],
+    ['https://media.example', 'https://media.example@evil.example/video.mp4'],
+    [
+      'https://media.example/uploads',
+      'https://media.example/uploads-other/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/',
+      'https://media.example/uploads/../private/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/',
+      'https://media.example/uploads/%2e%2e/private/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/',
+      'https://media.example:444/uploads/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/?x=1',
+      'https://media.example/uploads/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/#x',
+      'https://media.example/uploads/video.mp4',
+    ],
+    [
+      'https://media.example/uploads/../',
+      'https://media.example/uploads/../private/video.mp4',
+    ],
+    ['https://media.example/uploads/', '/uploads/video.mp4'],
+  ])(
+    'keeps FILE_UPLOAD for unset, invalid, local, or outside-prefix media (%s, %s)',
+    async (prefix, path) => {
+      if (prefix === undefined) delete process.env.TIKTOK_PULL_FROM_URL_PREFIX;
+      else process.env.TIKTOK_PULL_FROM_URL_PREFIX = prefix;
+      const { provider, mediaSize, uploadBytes, init, post } = posting(path);
+      await provider.postPending(
+        'channel',
+        'stored-token',
+        [post] as any,
+        {} as any,
+      );
+      expect(mediaSize).toHaveBeenCalledWith(path, 'tiktok-error-upload');
+      expect(JSON.parse(init.mock.calls[0][1].body).source_info).toEqual({
+        source: 'FILE_UPLOAD',
+        video_size: 17,
+        chunk_size: 17,
+        total_chunk_count: 1,
+      });
+      expect(uploadBytes).toHaveBeenCalledWith(
+        'https://upload.example/video',
+        path,
+        17,
+        'video/mp4',
+      );
+    },
+  );
+
+  it.each([
+    'https://media.example/uploads',
+    'https://media.example/',
+    'https://media.example',
+  ])(
+    'supports a directory or whole-host verified prefix (%s)',
+    async (prefix) => {
+      process.env.TIKTOK_PULL_FROM_URL_PREFIX = prefix;
+      const { provider, mediaSize, init, post } = posting(
+        'https://media.example/uploads/video.mp4',
+      );
+      await provider.postPending(
+        'channel',
+        'stored-token',
+        [post] as any,
+        {} as any,
+      );
+      expect(JSON.parse(init.mock.calls[0][1].body).source_info.source).toBe(
+        'PULL_FROM_URL',
+      );
+      expect(mediaSize).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not retry a rejected URL pull as FILE_UPLOAD', async () => {
+    const { provider, mediaSize, uploadBytes, init, post } = posting(
+      'https://media.example/uploads/video.mp4',
+    );
+    init.mockRejectedValue(new Error('TikTok rejected pull'));
+    await expect(
+      provider.postPending('channel', 'token', [post] as any, {} as any),
+    ).rejects.toThrow('TikTok rejected pull');
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(mediaSize).not.toHaveBeenCalled();
+    expect(uploadBytes).not.toHaveBeenCalled();
+  });
+
+  it('preserves photo PULL_FROM_URL behavior without a configured prefix', async () => {
+    delete process.env.TIKTOK_PULL_FROM_URL_PREFIX;
+    const path = 'https://media.example/uploads/photo.jpg';
+    const { provider, mediaSize, uploadBytes, init, post } = posting(path);
+    await provider.postPending(
+      'channel',
+      'stored-token',
+      [post] as any,
+      {} as any,
+    );
+    expect(JSON.parse(init.mock.calls[0][1].body).source_info).toEqual({
+      source: 'PULL_FROM_URL',
+      photo_cover_index: 0,
+      photo_images: [path],
+    });
+    expect(mediaSize).not.toHaveBeenCalled();
+    expect(uploadBytes).not.toHaveBeenCalled();
+  });
 });
