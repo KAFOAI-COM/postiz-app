@@ -79,13 +79,16 @@ export async function createOAuthReturnFlow(
     throw new Error('invalid_auth_url');
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
+  // This is an explicit user-initiated connect; allow provider login/consent.
+  if (url.searchParams.get('prompt') === 'none')
+    url.searchParams.delete('prompt');
   await store.set(
     `oauth-return:${state}`,
     JSON.stringify({ ...context, returnUrl, redirectUri }),
     'EX',
     600,
   );
-  return { url: url.href };
+  return { url: url.href, mode: 'server_return' as const };
 }
 export async function consumeOAuthReturnFlow(
   store: StateStore,

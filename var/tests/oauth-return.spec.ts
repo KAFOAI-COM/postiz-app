@@ -224,6 +224,7 @@ it('creates a high-entropy org/provider/PKCE-bound state with a 10-minute TTL an
   const f = fixture();
   const { auth, state } = await start(f);
   expect(state).toMatch(/^[a-f0-9]{64}$/);
+  expect(auth.mode).toBe('server_return');
   expect(new URL(auth.url).searchParams.get('redirect_uri')).toBe(
     'https://postiz.example/api/integrations/social-return/tiktok',
   );
@@ -536,4 +537,19 @@ it('does not let the dashboard POST consume or downgrade a server-return state',
   const res = response();
   await f.callback.returnSocialMedia('tiktok', state, 'code', undefined, res);
   expect(new URL(res.location).searchParams.get('status')).toBe('connected');
+});
+
+it('allows provider login for an explicit server connect while leaving legacy prompt behavior unchanged', async () => {
+  const generated = await provider.generateAuthUrl();
+  generated.url += '&prompt=none';
+  provider.generateAuthUrl.mockResolvedValue(generated);
+  const f = fixture();
+  const { auth } = await start(f);
+  expect(auth.mode).toBe('server_return');
+  expect(new URL(auth.url).searchParams.has('prompt')).toBe(false);
+  const legacy = await f.api.getIntegrationUrl('tiktok', undefined, {
+    id: 'org-one',
+  });
+  expect(legacy.mode).toBeUndefined();
+  expect(new URL(legacy.url).searchParams.get('prompt')).toBe('none');
 });
