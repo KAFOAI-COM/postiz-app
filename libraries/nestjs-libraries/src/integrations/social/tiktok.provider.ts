@@ -22,6 +22,18 @@ import { createReadStream } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
+
+export interface TikTokCreatorInfo {
+  creator_nickname: string;
+  creator_avatar_url: string;
+  privacy_level_options: string[];
+  comment_disabled: boolean;
+  duet_disabled: boolean;
+  stitch_disabled: boolean;
+  max_video_post_duration_sec: number;
+}
+
 
 @Rules(
   [
@@ -414,6 +426,101 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       expiresIn: dayjs().add(23, 'hours').unix() - dayjs().unix(),
       picture: avatar_url,
       username: username,
+    };
+  }
+
+  @Tool({
+    description:
+      'Get fresh TikTok creator identity, available privacy options, interaction restrictions and maximum video duration before composing a post',
+    dataSchema: [],
+  })
+  async creatorInfo(accessToken: string): Promise<TikTokCreatorInfo> {
+    // Never put the upstream body, request headers or token in failure details.
+    const unavailable = () =>
+      new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'TikTok creator information is unavailable; please try again',
+      );
+    let response: Response;
+    let payload: any;
+    try {
+      response = await fetch(
+        'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
+        {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json; charset=UTF-8',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      payload = await response.json();
+    } catch {
+      throw unavailable();
+    }
+
+    if (payload?.error?.code === 'access_token_invalid') {
+      // The public integration-trigger wrapper refreshes the stored channel
+      // token and retries this read. Scope/rate-limit failures must not refresh.
+      throw new RefreshToken(
+        this.identifier,
+        '{}',
+        '{}',
+        'TikTok access token expired',
+      );
+    }
+    if (!response.ok || payload?.error?.code !== 'ok') {
+      throw unavailable();
+    }
+
+    const data = payload?.data;
+    if (
+      !data ||
+      typeof data.creator_nickname !== 'string' ||
+      typeof data.creator_avatar_url !== 'string' ||
+      !Array.isArray(data.privacy_level_options) ||
+      !data.privacy_level_options.every(
+        (value: unknown) => typeof value === 'string',
+      ) ||
+      typeof data.comment_disabled !== 'boolean' ||
+      typeof data.duet_disabled !== 'boolean' ||
+      typeof data.stitch_disabled !== 'boolean' ||
+      !Number.isInteger(data.max_video_post_duration_sec) ||
+      data.max_video_post_duration_sec <= 0 ||
+      data.max_video_post_duration_sec > 2_147_483_647
+    ) {
+      throw unavailable();
+    }
+    try {
+      const avatar = new URL(data.creator_avatar_url);
+      if (avatar.protocol !== 'https:' || avatar.username || avatar.password) {
+        throw unavailable();
+      }
+    } catch {
+      throw unavailable();
+    }
+
+    // Explicit projection: no tokens, upstream errors or extra profile fields.
+    return {
+      creator_nickname: data.creator_nickname,
+      creator_avatar_url: data.creator_avatar_url,
+      privacy_level_options: data.privacy_level_options.filter(
+        (value: string) =>
+          [
+            'PUBLIC_TO_EVERYONE',
+            'MUTUAL_FOLLOW_FRIENDS',
+            'FOLLOWER_OF_CREATOR',
+            'SELF_ONLY',
+          ].includes(value),
+      ),
+      comment_disabled: data.comment_disabled,
+      duet_disabled: data.duet_disabled,
+      stitch_disabled: data.stitch_disabled,
+      max_video_post_duration_sec: data.max_video_post_duration_sec,
     };
   }
 
