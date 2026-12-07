@@ -60,6 +60,7 @@ import { GetOrgActivityDto } from '@gitroom/nestjs-libraries/dtos/analytics/get.
 import { ResetCreditsDto } from '@gitroom/nestjs-libraries/dtos/billing/reset.credits.dto';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import dayjs from 'dayjs';
+import { createOAuthReturnFlow, validateOAuthReturnUrl, OAUTH_RETURN_PROVIDERS } from '@gitroom/nestjs-libraries/integrations/oauth-return-flow';
 
 @ApiTags('Public API')
 @Controller('/public/v1')
@@ -347,7 +348,8 @@ export class PublicIntegrationsController {
   async getIntegrationUrl(
     @Param('integration') integration: string,
     @Query('refresh') refresh: string,
-    @GetOrgFromRequest() org: Organization
+    @GetOrgFromRequest() org: Organization,
+    @Query('return_url') returnUrl?: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
     if (
@@ -378,9 +380,56 @@ export class PublicIntegrationsController {
       );
     }
 
+    let returnRefresh: string | undefined;
+    if (returnUrl !== undefined) {
+      try {
+        validateOAuthReturnUrl(returnUrl);
+      } catch {
+        throw new HttpException(
+          { code: 'invalid_return_url', msg: 'Return URL is not allowed' },
+          400
+        );
+      }
+      if (
+        !(OAUTH_RETURN_PROVIDERS as readonly string[]).includes(
+          integrationProvider.identifier
+        )
+      ) {
+        throw new HttpException(
+          {
+            code: 'unsupported_return_provider',
+            msg: 'Provider does not support a server callback',
+          },
+          400
+        );
+      }
+      if (refresh) {
+        const existing = await this._integrationService.getIntegrationById(
+          org.id,
+          refresh
+        );
+        if (!existing || existing.providerIdentifier !== integration)
+          throw new HttpException({ msg: 'Integration not found' }, 404);
+        returnRefresh = existing.internalId;
+      }
+    }
+
     try {
       const { codeVerifier, state, url } =
         await integrationProvider.generateAuthUrl();
+      if (returnUrl !== undefined) {
+        return await createOAuthReturnFlow(
+          ioRedis,
+          {
+            organizationId: org.id,
+            provider: integrationProvider.identifier,
+            returnUrl,
+            codeVerifier,
+            ...(returnRefresh ? { refresh: returnRefresh } : {}),
+          },
+          url
+        );
+      }
 
       if (refresh) {
         await ioRedis.set(`refresh:${state}`, refresh, 'EX', 3600);
@@ -392,6 +441,104 @@ export class PublicIntegrationsController {
       return { url };
     } catch (err) {
       throw new HttpException({ msg: 'Failed to generate auth URL' }, 500);
+    }
+  }
+
+  private async returnSelection(org: Organization, id: string) {
+    const integration = await this._integrationService.getIntegrationById(
+      org.id,
+      id
+    );
+    if (!integration)
+      throw new HttpException({ msg: 'Integration not found' }, 404);
+    if (
+      !integration.inBetweenSteps ||
+      !['facebook', 'instagram', 'linkedin-page'].includes(
+        integration.providerIdentifier
+      )
+    ) {
+      throw new HttpException(
+        {
+          code: 'selection_not_required',
+          msg: 'This channel does not require Page selection',
+        },
+        400
+      );
+    }
+    const provider = this._integrationManager.getSocialIntegration(
+      integration.providerIdentifier
+    );
+    try {
+      const rows =
+        integration.providerIdentifier === 'linkedin-page'
+          ? await (provider as any).companies(integration.token)
+          : await (provider as any).pages(integration.token);
+      if (!Array.isArray(rows)) throw new Error('Invalid options');
+      return {
+        integration,
+        rows: rows.filter(
+          (row: any) =>
+            row?.id &&
+            (integration.providerIdentifier !== 'facebook' || row.access_token)
+        ),
+      };
+    } catch {
+      throw new HttpException(
+        {
+          code: 'selection_unavailable',
+          msg: 'Page options could not be loaded',
+        },
+        502
+      );
+    }
+  }
+
+  @Get('/social-options/:id')
+  async socialReturnOptions(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    const { rows } = await this.returnSelection(org, id);
+    return {
+      options: rows.map((row: any) => ({
+        id: String(row.id),
+        name: typeof row.name === 'string' ? row.name : String(row.id),
+      })),
+    };
+  }
+
+  @Post('/social-select/:id')
+  async socialReturnSelect(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: { selection_id?: string }
+  ) {
+    if (typeof body?.selection_id !== 'string')
+      throw new HttpException(
+        { code: 'invalid_selection', msg: 'A Page selection is required' },
+        400
+      );
+    const { integration, rows } = await this.returnSelection(org, id);
+    const selected = rows.find(
+      (row: any) => String(row.id) === body.selection_id
+    );
+    if (!selected)
+      throw new HttpException(
+        { code: 'selection_not_allowed', msg: 'Page selection is not allowed' },
+        403
+      );
+    const selection =
+      integration.providerIdentifier === 'instagram'
+        ? { pageId: selected.pageId, id: String(selected.id) }
+        : { page: String(selected.id) };
+    try {
+      await this._integrationService.saveProviderPage(org.id, id, selection);
+      return { status: 'connected', integration_id: id };
+    } catch {
+      throw new HttpException(
+        { code: 'selection_failed', msg: 'Page could not be connected' },
+        502
+      );
     }
   }
 

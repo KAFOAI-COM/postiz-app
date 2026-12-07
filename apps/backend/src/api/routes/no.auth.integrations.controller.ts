@@ -6,7 +6,11 @@ import {
   Param,
   Post,
   UseFilters,
+  Query,
+  Res,
 } from '@nestjs/common';
+import { Response } from 'express';
+import { consumeOAuthReturnFlow, oauthReturnRedirect, OAuthReturnContext } from '@gitroom/nestjs-libraries/integrations/oauth-return-flow';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { ConnectIntegrationDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.integration.dto';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
@@ -40,12 +44,67 @@ export class NoAuthIntegrationsController {
     return this._integrationManager.getAllIntegrations();
   }
 
+  @Get('/social-return/:integration')
+  async returnSocialMedia(
+    @Param('integration') integration: string,
+    @Query('state') state: string,
+    @Query('code') code: string,
+    @Query('error') error: string,
+    @Res() response: Response
+  ) {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    let context: OAuthReturnContext | null;
+    try {
+      context = await consumeOAuthReturnFlow(ioRedis, integration, state);
+    } catch {
+      return response.status(503).json({ status: 'connection_failed' });
+    }
+    if (!context) return response.status(400).json({ status: 'invalid_state' });
+    if (error)
+      return response.redirect(303, oauthReturnRedirect(context, 'denied'));
+    if (typeof code !== 'string' || !code || code.length > 8192) {
+      return response.redirect(
+        303,
+        oauthReturnRedirect(context, 'connection_failed')
+      );
+    }
+    try {
+      const result = await this.connectSocialMedia(
+        integration,
+        {
+          state,
+          code,
+          timezone: '0',
+          ...(context.refresh ? { refresh: context.refresh } : {}),
+        },
+        context
+      );
+      if (!result?.id || typeof result.id !== 'string')
+        throw new Error('Connection failed');
+      return response.redirect(
+        303,
+        oauthReturnRedirect(
+          context,
+          result.inBetweenSteps ? 'selection_required' : 'connected',
+          result.id
+        )
+      );
+    } catch {
+      return response.redirect(
+        303,
+        oauthReturnRedirect(context, 'connection_failed')
+      );
+    }
+  }
+
   @Post('/social-connect/:integration')
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
   @UseFilters(new NotEnoughScopesFilter())
   async connectSocialMedia(
     @Param('integration') integration: string,
-    @Body() body: ConnectIntegrationDto
+    @Body() body: ConnectIntegrationDto,
+    context?: OAuthReturnContext
   ) {
     if (
       !this._integrationManager
@@ -58,9 +117,9 @@ export class NoAuthIntegrationsController {
     const integrationProvider =
       this._integrationManager.getSocialIntegration(integration);
 
-    const getCodeVerifier = integrationProvider.customFields
+    const getCodeVerifier = context?.codeVerifier || (integrationProvider.customFields
       ? 'none'
-      : await ioRedis.get(`login:${body.state}`);
+      : await ioRedis.get(`login:${body.state}`));
     if (!getCodeVerifier) {
       // The state expires after an hour and is deleted once used (page reload)
       throw new HttpException(
@@ -69,14 +128,14 @@ export class NoAuthIntegrationsController {
       );
     }
 
-    const organization = await ioRedis.get(`organization:${body.state}`);
+    const organization = context?.organizationId || await ioRedis.get(`organization:${body.state}`);
     if (!organization) {
       throw new Error('Organization not found');
     }
 
     const org = await this._organizationService.getOrgById(organization);
 
-    if (!integrationProvider.customFields) {
+    if (!context && !integrationProvider.customFields) {
       await ioRedis.del(`login:${body.state}`);
     }
 
@@ -88,7 +147,7 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`external:${body.state}`);
     }
 
-    const refresh = await ioRedis.get(`refresh:${body.state}`);
+    const refresh = context?.refresh || await ioRedis.get(`refresh:${body.state}`);
     if (refresh) {
       await ioRedis.del(`refresh:${body.state}`);
     }
@@ -116,6 +175,7 @@ export class NoAuthIntegrationsController {
             code: body.code,
             codeVerifier: getCodeVerifier,
             refresh: body.refresh,
+            ...(context ? { redirectUri: context.redirectUri } : {}),
           },
           details ? JSON.parse(details) : undefined
         );
@@ -175,7 +235,7 @@ export class NoAuthIntegrationsController {
           });
         }
 
-        console.log(`Authentication failed for ${integration}:`, err);
+        if (!context) console.log(`Authentication failed for ${integration}:`, err);
         return res({
           error: 'Authentication failed',
           accessToken: '',
@@ -273,12 +333,12 @@ export class NoAuthIntegrationsController {
     this._refreshIntegrationService
       .startRefreshWorkflow(org.id, createUpdate.id, integrationProvider)
       .catch((err) => {
-        console.log(err);
+        if (!context) console.log(err);
       });
 
     // Fetch pages if this is a two-step provider and not a refresh
     let pages: any[] = [];
-    if (integrationProvider.isBetweenSteps && !refresh) {
+    if (!context && integrationProvider.isBetweenSteps && !refresh) {
       try {
         // Check which method the provider uses (pages or companies)
         const fetchMethod =
