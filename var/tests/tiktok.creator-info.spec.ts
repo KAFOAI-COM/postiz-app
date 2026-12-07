@@ -68,6 +68,7 @@ function reply(data: unknown = creator, status = 200, code = 'ok') {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  jest.restoreAllMocks();
 });
 beforeEach(() => {
   fetchMock = jest.fn();
@@ -83,6 +84,7 @@ describe('TikTok public creatorInfo Tool', () => {
   });
 
   it('fetches current creator info using the stored-token argument and returns only the seven fields', async () => {
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
     reply({
       ...creator,
       creator_username: 'not-requested',
@@ -103,6 +105,7 @@ describe('TikTok public creatorInfo Tool', () => {
         signal: expect.any(AbortSignal),
       }),
     );
+    expect(timeout).toHaveBeenCalledWith(15_000);
     expect(JSON.stringify(result)).not.toContain('must-not-leak');
     expect(JSON.stringify(result)).not.toContain('stored-test-token');
   });
@@ -143,6 +146,36 @@ describe('TikTok public creatorInfo Tool', () => {
     await expect(
       new TiktokProvider().creatorInfo('token'),
     ).rejects.toBeInstanceOf(BadBody);
+  });
+
+  it('does not request token refresh for HTTP 401 scope_not_authorized', async () => {
+    reply(undefined, 401, 'scope_not_authorized');
+    await expect(
+      new TiktokProvider().creatorInfo('stored-token'),
+    ).rejects.toBeInstanceOf(BadBody);
+  });
+
+  it('does not retain an upstream error message, log id or extra token fields', async () => {
+    const secret = 'upstream-sensitive-marker';
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { access_token: secret },
+          error: {
+            code: 'rate_limit_exceeded',
+            message: secret,
+            log_id: secret,
+          },
+        }),
+        { status: 429 },
+      ),
+    );
+    const error = await new TiktokProvider()
+      .creatorInfo('stored-token')
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(BadBody);
+    expect(error.message).not.toContain(secret);
+    expect(JSON.stringify(error)).not.toContain(secret);
   });
 
   it.each([
