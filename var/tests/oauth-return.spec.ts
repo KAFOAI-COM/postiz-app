@@ -519,3 +519,21 @@ it.each(['organizationId', 'codeVerifier', 'redirectUri'])(
     expect(provider.authenticate).not.toHaveBeenCalled();
   },
 );
+
+it('does not let the dashboard POST consume or downgrade a server-return state', async () => {
+  const f = fixture();
+  const { state } = await start(f);
+  await expect(
+    f.callback.connectSocialMedia('tiktok', {
+      state,
+      code: 'code',
+      timezone: '0',
+      context: { organizationId: 'other-org' },
+    }),
+  ).rejects.toMatchObject({ status: 400 });
+  expect(provider.authenticate).not.toHaveBeenCalled();
+  expect(values.has('oauth-return:' + state)).toBe(true);
+  const res = response();
+  await f.callback.returnSocialMedia('tiktok', state, 'code', undefined, res);
+  expect(new URL(res.location).searchParams.get('status')).toBe('connected');
+});
