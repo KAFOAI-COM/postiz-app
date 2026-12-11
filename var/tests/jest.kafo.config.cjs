@@ -1,11 +1,27 @@
 // Focused fork tests (KAFOAI-COM/postiz-app): connect-link return-address
-// allowlist plus DRAFT / multi-channel regressions. Run with
+// allowlist, DRAFT / multi-channel regressions and the TikTok creatorInfo
+// public tool. Run with
 // `pnpm run test:kafo`. Sources are loaded with their imports stubbed
 // (var/tests/controller-mocks.ts), so no database, Redis or Temporal is used.
 module.exports = {
   rootDir: '../..',
   testEnvironment: 'node',
   testMatch: ['<rootDir>/var/tests/*.spec.ts'],
+  // Real sources for the small libraries the TikTok provider tests load.
+  moduleNameMapper: {
+    '^@gitroom/nestjs-libraries/integrations/social.abstract$':
+      '<rootDir>/libraries/nestjs-libraries/src/integrations/social.abstract.ts',
+    '^@gitroom/nestjs-libraries/integrations/dashboard.function.decorator$':
+      '<rootDir>/libraries/nestjs-libraries/src/integrations/dashboard.function.decorator.ts',
+    '^@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error$':
+      '<rootDir>/libraries/nestjs-libraries/src/integrations/social/tiktok.creator-info.error.ts',
+    '^@gitroom/helpers/utils/has.extension$':
+      '<rootDir>/libraries/helpers/src/utils/has.extension.ts',
+    '^@gitroom/nestjs-libraries/integrations/tool.decorator$':
+      '<rootDir>/libraries/nestjs-libraries/src/integrations/tool.decorator.ts',
+    '^@gitroom/nestjs-libraries/chat/rules.description.decorator$':
+      '<rootDir>/libraries/nestjs-libraries/src/chat/rules.description.decorator.ts',
+  },
   transform: {
     '^.+\\.ts$': [
       'ts-jest',

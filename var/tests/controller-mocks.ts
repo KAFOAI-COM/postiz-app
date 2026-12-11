@@ -35,6 +35,7 @@ export class TestNotFoundException extends TestHttpException {
 export function loadSource(
   relative: string,
   overrides: Record<string, any> = {},
+  preserve: ReadonlySet<string> = new Set(),
 ) {
   const path = resolve(__dirname, '../..', relative);
   const noOp = () => () => undefined;
@@ -46,6 +47,7 @@ export function loadSource(
     /from ['"]([^'"]+)['"]/g,
   )) {
     const module = match[1];
+    if (preserve.has(module)) continue;
     jest.doMock(
       module,
       () =>
@@ -73,4 +75,20 @@ export function loadSource(
     );
   }
   return require(path);
+}
+
+// Controller tests that assert `instanceof` on provider errors keep the real
+// error classes; every other import stays stubbed.
+export function loadController(
+  relative: string,
+  overrides: Record<string, any> = {},
+) {
+  return loadSource(
+    relative,
+    overrides,
+    new Set([
+      '@gitroom/nestjs-libraries/integrations/social.abstract',
+      '@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error',
+    ]),
+  );
 }
