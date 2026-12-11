@@ -17,17 +17,21 @@ class FakeTypedSearchAttributes {
   constructor(public attributes: unknown) {}
 }
 
+// One uuid stand-in for both files: every call returns a new id
+let uuidCount = 0;
+const uuid = { v4: () => `uuid-${++uuidCount}` };
+
 const { PostsService } = loadSource(
   'libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts',
   {
     '@temporalio/common': { TypedSearchAttributes: FakeTypedSearchAttributes },
-    uuid: { v4: () => 'batch-1' },
+    uuid,
     dayjs: fakeDayjs,
   },
 );
 const { PostsRepository } = loadSource(
   'libraries/nestjs-libraries/src/database/prisma/posts/posts.repository.ts',
-  { uuid: { v4: () => 'uuid-1' }, dayjs: fakeDayjs },
+  { uuid, dayjs: fakeDayjs },
 );
 
 // createPost starts workflows without awaiting them
@@ -59,10 +63,13 @@ function makeService() {
   return { service, workflow };
 }
 
-const channelPost = (type: string, integration: string) => ({
+// One existing library media item, reused by every channel without an upload
+const MEDIA = { id: 'media-1', path: 'https://media.example/uploads/m1.jpg' };
+
+const channelPost = (type: string, integration: string, image: any[] = []) => ({
   integration: { id: integration },
   settings: { __type: type },
-  value: [{ content: `Hello from ${integration}`, image: [] }],
+  value: [{ content: `Hello from ${integration}`, image }],
 });
 
 const saved = (state: string) => (_type: string, _org: string, _date: string, post: any) =>
@@ -76,6 +83,25 @@ describe('DRAFT guard (PostsService.startWorkflow)', () => {
     const { service, workflow } = makeService();
     await service.startWorkflow('facebook', 'post-1', 'org-1', 'DRAFT');
     expect(workflow.list).toHaveBeenCalledTimes(1);
+    expect(workflow.start).not.toHaveBeenCalled();
+  });
+
+  // Existing upstream behaviour, documented rather than changed: the guard
+  // stops publication from starting, it does not make a DRAFT side-effect free
+  it('still ends a running workflow of the post before the DRAFT return (existing caveat)', async () => {
+    const { service, workflow } = makeService();
+    const terminate = jest.fn(async () => undefined);
+    workflow.list.mockImplementation(() =>
+      (async function* () {
+        yield { workflowId: 'post_post-1' };
+      })(),
+    );
+    service._temporalService.client.getWorkflowHandle.mockResolvedValue({
+      describe: async () => ({ status: { name: 'RUNNING' } }),
+      terminate,
+    });
+    await service.startWorkflow('facebook', 'post-1', 'org-1', 'DRAFT');
+    expect(terminate).toHaveBeenCalledTimes(1);
     expect(workflow.start).not.toHaveBeenCalled();
   });
 
@@ -120,6 +146,30 @@ describe('draft type is stored as DRAFT (PostsRepository.createOrUpdatePost)', (
     expect(upsert.mock.calls[0][0].update.state).toBe(state);
     expect(posts[0].state).toBe(state);
   });
+
+  it('gives each channel its own group inside the shared batch', async () => {
+    const { repository, upsert } = makeRepository();
+    for (const integration of ['int-fb', 'int-ig']) {
+      await repository.createOrUpdatePost(
+        'draft',
+        'org-1',
+        '2026-01-01T10:00:00',
+        channelPost('facebook', integration, [MEDIA]),
+        [],
+        'API',
+        undefined,
+        false,
+        'batch-1',
+      );
+    }
+    const created = upsert.mock.calls.map((call: any[]) => call[0].create);
+    expect(created.map((row: any) => row.batchId)).toEqual(['batch-1', 'batch-1']);
+    expect(created[0].group).not.toEqual(created[1].group);
+    expect(created.map((row: any) => row.image)).toEqual([
+      JSON.stringify([MEDIA]),
+      JSON.stringify([MEDIA]),
+    ]);
+  });
 });
 
 describe('multi-channel posts (PostsService.createPost)', () => {
@@ -134,27 +184,31 @@ describe('multi-channel posts (PostsService.createPost)', () => {
         date: '2026-01-01T10:00:00',
         shortLink: false,
         tags: [],
-        posts: [channelPost('facebook', 'int-fb'), channelPost('instagram', 'int-ig')],
+        posts: [
+          channelPost('facebook', 'int-fb', [MEDIA]),
+          channelPost('instagram', 'int-ig', [MEDIA]),
+        ],
       },
       'API',
     );
     await settle();
 
-    expect(
-      service._postRepository.createOrUpdatePost.mock.calls.map((call: any[]) => [
-        call[0],
-        call[3].integration.id,
-      ]),
-    ).toEqual([
+    const calls = service._postRepository.createOrUpdatePost.mock.calls;
+    expect(calls.map((call: any[]) => [call[0], call[3].integration.id])).toEqual([
       ['draft', 'int-fb'],
       ['draft', 'int-ig'],
     ]);
+    // one batch for the request, the same media reference for every channel
+    expect(calls[0][8]).toMatch(/^uuid-\d+$/);
+    expect(calls[1][8]).toBe(calls[0][8]);
+    expect(calls.map((call: any[]) => call[3].value[0].image)).toEqual([[MEDIA], [MEDIA]]);
     expect(result).toEqual([
       { postId: 'post-int-fb', integration: 'int-fb' },
       { postId: 'post-int-ig', integration: 'int-ig' },
     ]);
     expect(workflow.list).toHaveBeenCalledTimes(2);
     expect(workflow.start).not.toHaveBeenCalled();
+    expect(service._automationService.subscribeIntegration).not.toHaveBeenCalled();
   });
 
   it('is not atomic: an error on the second channel leaves the first saved', async () => {
@@ -179,6 +233,30 @@ describe('multi-channel posts (PostsService.createPost)', () => {
     await settle();
 
     expect(service._postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+    expect(workflow.start).not.toHaveBeenCalled();
+  });
+
+  it('still subscribes a requested automation on a draft (existing caveat)', async () => {
+    const { service, workflow } = makeService();
+    service._postRepository.createOrUpdatePost.mockImplementation(saved('DRAFT'));
+
+    await service.createPost(
+      'org-1',
+      {
+        type: 'draft',
+        date: '2026-01-01T10:00:00',
+        shortLink: false,
+        tags: [],
+        posts: [{ ...channelPost('facebook', 'int-fb'), automationId: 'auto-1' }],
+      },
+      'API',
+    );
+    await settle();
+
+    expect(service._automationService.subscribeIntegration).toHaveBeenCalledWith(
+      'org-1',
+      'int-fb',
+    );
     expect(workflow.start).not.toHaveBeenCalled();
   });
 
