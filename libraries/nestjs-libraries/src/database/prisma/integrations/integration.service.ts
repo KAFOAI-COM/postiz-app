@@ -31,6 +31,7 @@ import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integration
 import { TemporalService } from 'nestjs-temporal-core';
 import { randomBytes } from 'crypto';
 import { ApplicationFailure } from '@temporalio/common';
+import { validateOAuthReturnUrl } from '@gitroom/nestjs-libraries/integrations/oauth-return-origins';
 import {
   EncryptionService,
   integrationEncryptedFields,
@@ -773,16 +774,21 @@ export class IntegrationService {
       );
     }
 
+    // Refused before anything is stored, the link keeps the checked address
+    const allowedRedirect = redirectUrl
+      ? this.allowedConnectLinkRedirect(redirectUrl)
+      : undefined;
+
     const token = randomBytes(32).toString('hex');
     await ioRedis.set(
       `connectLink:${token}`,
       JSON.stringify({
         org,
         integration,
-        redirectUrl,
+        redirectUrl: allowedRedirect,
         allowMultiple: !!allowMultiple,
-        redirectTo: redirectUrl
-          ? this.connectLinkRedirectHost(redirectUrl)
+        redirectTo: allowedRedirect
+          ? this.connectLinkRedirectHost(allowedRedirect)
           : undefined,
       }),
       'EX',
@@ -810,6 +816,20 @@ export class IntegrationService {
       'The redirect URL must be an http(s) URL without a fragment',
       HttpStatus.BAD_REQUEST
     );
+  }
+
+  // The browser ends up on the redirect URL, so only the return addresses of
+  // POSTIZ_OAUTH_RETURN_ORIGINS are accepted (exact https origin, without
+  // credentials, query or fragment), see oauth-return-origins.ts
+  private allowedConnectLinkRedirect(redirectUrl: string) {
+    try {
+      return validateOAuthReturnUrl(redirectUrl);
+    } catch (err) {
+      throw new HttpException(
+        'Return URL is not allowed',
+        HttpStatus.BAD_REQUEST
+      );
+    }
   }
 
   private async loadConnectLink(token: string) {
@@ -855,14 +875,20 @@ export class IntegrationService {
       await this.loadConnectLink(token);
     const provider = this._integrationManager.getSocialIntegration(integration);
 
+    // Checked again: the link lives for an hour and the allowed return
+    // addresses can change in the meantime
+    const allowedRedirect = redirectUrl
+      ? this.allowedConnectLinkRedirect(redirectUrl)
+      : undefined;
+
     try {
       const { codeVerifier, state, url } = await provider.generateAuthUrl();
 
       await ioRedis.set(`organization:${state}`, org, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
       await ioRedis.set(`provider:${state}`, provider.identifier, 'EX', 3600);
-      if (redirectUrl) {
-        await ioRedis.set(`redirect:${state}`, redirectUrl, 'EX', 3600);
+      if (allowedRedirect) {
+        await ioRedis.set(`redirect:${state}`, allowedRedirect, 'EX', 3600);
       }
       if (!allowMultiple) {
         await ioRedis.set(`singlePage:${state}`, '1', 'EX', 3600);
