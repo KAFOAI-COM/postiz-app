@@ -48,7 +48,7 @@ If the URL cannot be created, the result contains output.errors explaining why.
           .string()
           .optional()
           .describe(
-            'An http(s) URL, without a #fragment, the browser is sent to once the channel is connected, with "added" (the platform identifier) and "msg" (a short status text) added to its query string. Use it only when the user or the application they are in gave an address to return to.'
+            'An https URL, without a query string or #fragment, the browser is sent to once the channel is connected, with "added" (the platform identifier) and "msg" (a short status text) added to its query string. Only the return addresses this Postiz allows are accepted, any other is refused. Use it only when the user or the application they are in gave an address to return to.'
           ),
         allowMultiple: z
           .boolean()
