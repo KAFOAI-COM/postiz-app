@@ -29,6 +29,7 @@ import { TiktokProvider } from '../../libraries/nestjs-libraries/src/integration
 import {
   BadBody,
   RefreshToken,
+  ToolRefusedError,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
 const creator = {
@@ -143,6 +144,7 @@ describe('TikTok public creatorInfo Tool', () => {
         .creatorInfo('token')
         .catch((e) => e);
       expect(error).toBeInstanceOf(TikTokCreatorInfoError);
+      expect(error).toBeInstanceOf(ToolRefusedError);
       expect(error.code).toBe(code);
       expect(error.message).toMatch(/does not allow/);
       expect(error.message).not.toMatch(/try again/);
