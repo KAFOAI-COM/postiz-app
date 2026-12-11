@@ -1,0 +1,70 @@
+# One-off image build for the reviewed connect-link allowlist patch.
+# Runs only on pushes to its own branch. It checks out the exact reviewed commit
+# (not this branch), builds with the same Dockerfile and flags as
+# build-containers.yml, and pushes to this repository's GHCR package using the
+# workflow token only. No other credentials are used or stored.
+name: Kafo image build
+
+on:
+  push:
+    branches:
+      - orchestrator/growthos-claude-40/lt292-image-build
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: kafo-image-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: 7fa094aeec4a383b84ee240c3e2747ba293e27a1
+      NEXT_PUBLIC_VERSION: v2.26.2-kafo.1
+      IMAGE_TAG: v2.26.2-kafo.1-7fa094ae
+    steps:
+      - name: Checkout reviewed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify source pin
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "source=$(git rev-parse HEAD)"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx build --platform linux/amd64 \
+            -f Dockerfile.dev \
+            --build-arg "NEXT_PUBLIC_VERSION=$NEXT_PUBLIC_VERSION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            --label "org.opencontainers.image.version=$NEXT_PUBLIC_VERSION" \
+            --pull \
+            --no-cache \
+            --provenance=false --sbom=false \
+            --metadata-file metadata.json \
+            --output "type=registry,name=$IMAGE:$IMAGE_TAG" .
+          DIGEST="$(jq -r '."containerimage.digest"' metadata.json)"
+          echo "image=$IMAGE:$IMAGE_TAG@$DIGEST"
+          {
+            echo "source: $SOURCE_SHA"
+            echo "image: $IMAGE:$IMAGE_TAG"
+            echo "digest: $DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
