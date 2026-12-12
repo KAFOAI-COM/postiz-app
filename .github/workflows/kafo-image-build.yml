@@ -1,5 +1,5 @@
 # One-off image build for the reviewed connect-link allowlist patch.
-# Source: PR #4 head (PR #3 allowlist + TikTok creatorInfo). Runs only on pushes to its own branch. It checks out the exact reviewed commit
+# Source: kafo/v2.26.2 after PR #5 (PRs #3, #4 and #5). Runs only on pushes to its own branch. It checks out the exact reviewed commit
 # (not this branch), builds with the same Dockerfile and flags as
 # build-containers.yml, and pushes to this repository's GHCR package using the
 # workflow token only. No other credentials are used or stored.
@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      SOURCE_SHA: 89788118b5da90e8839996815a0fe31cedbbdba6
+      SOURCE_SHA: aa3bd418574561409bf9de36857096163608d356
       NEXT_PUBLIC_VERSION: v2.26.2-kafo.1
-      IMAGE_TAG: v2.26.2-kafo.1-89788118
+      IMAGE_TAG: v2.26.2-kafo.1-aa3bd418
     steps:
       - name: Checkout reviewed commit
         uses: actions/checkout@v4
