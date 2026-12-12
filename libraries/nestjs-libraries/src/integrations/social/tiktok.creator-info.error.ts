@@ -1,3 +1,5 @@
+import { ToolRefusedError } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+
 const reasons = {
   spam_risk_too_many_posts:
     'TikTok does not allow more posts from this account today',
@@ -10,9 +12,9 @@ const reasons = {
 export type TikTokPostingRestriction = keyof typeof reasons;
 
 // Only fixed reason codes/messages may cross the public API boundary.
-export class TikTokCreatorInfoError extends Error {
+export class TikTokCreatorInfoError extends ToolRefusedError {
   constructor(public readonly code: TikTokPostingRestriction) {
-    super(reasons[code]);
+    super(reasons[code], code);
   }
 }
 

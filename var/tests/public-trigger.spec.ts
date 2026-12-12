@@ -13,7 +13,10 @@ jest.mock(
   () => ({}),
   { virtual: true },
 );
-import { RefreshToken } from '../../libraries/nestjs-libraries/src/integrations/social.abstract';
+import {
+  RefreshToken,
+  ToolRefusedError,
+} from '../../libraries/nestjs-libraries/src/integrations/social.abstract';
 import { TikTokCreatorInfoError } from '../../libraries/nestjs-libraries/src/integrations/social/tiktok.creator-info.error';
 import { loadController } from './controller-mocks';
 const providers: any[] = [];
@@ -107,6 +110,17 @@ it('projects fixed posting-ban reasons as 403 without refreshing', async () => {
       code: 'spam_risk_user_banned_from_posting',
       msg: 'TikTok does not allow this account to post',
     },
+  });
+  expect(f.refresh.refresh).not.toHaveBeenCalled();
+});
+it('projects any provider-neutral tool refusal as 403 without refreshing', async () => {
+  const f = fixture();
+  f.provider.creatorInfo.mockRejectedValue(
+    new ToolRefusedError('The provider refused this request', 'refused'),
+  );
+  await expect(f.run()).rejects.toMatchObject({
+    status: 403,
+    response: { code: 'refused', msg: 'The provider refused this request' },
   });
   expect(f.refresh.refresh).not.toHaveBeenCalled();
 });
