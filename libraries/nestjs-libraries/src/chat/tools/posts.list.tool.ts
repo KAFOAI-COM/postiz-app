@@ -75,6 +75,10 @@ Each item has an "id", its publish date, state, error (for errored posts), conte
               integrationId: z.string(),
               platform: z.string(),
               integrationName: z.string(),
+              integrationPicture: z
+                .string()
+                .nullable()
+                .describe("The channel's profile picture URL, null when it has none"),
             })
           ),
         }),
@@ -106,6 +110,7 @@ Each item has an "id", its publish date, state, error (for errored posts), conte
               integrationId: p.integration?.id,
               platform: p.integration?.providerIdentifier,
               integrationName: p.integration?.name,
+              integrationPicture: p.integration?.picture || null,
             })),
           },
         };
