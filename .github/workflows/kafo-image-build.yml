@@ -1,5 +1,7 @@
-# One-off image build for the reviewed connect-link allowlist patch.
-# Source: kafo/v2.26.2 after PR #5 (PRs #3, #4 and #5). Runs only on pushes to its own branch. It checks out the exact reviewed commit
+# One-off image build for the KAFO fork.
+# Source: fork PR #6 head (kafo/v2.26.2 after PRs #3, #4 and #5, plus the MCP output
+# fields Postiz Cloud's relay requires). Runs only on pushes to its own branch. It first
+# runs the fork tests (pnpm run test:kafo) on that commit, then checks out the exact commit
 # (not this branch), builds with the same Dockerfile and flags as
 # build-containers.yml, and pushes to this repository's GHCR package using the
 # workflow token only. No other credentials are used or stored.
@@ -8,7 +10,7 @@ name: Kafo image build
 on:
   push:
     branches:
-      - orchestrator/growthos-claude-40/lt292-image-build
+      - orchestrator/postiz-app-4/kafo-image-build
 
 permissions:
   contents: read
@@ -18,14 +20,41 @@ concurrency:
   group: kafo-image-build
   cancel-in-progress: false
 
+env:
+  SOURCE_SHA: d547ce85cbd5f5f9f96448d833a2e23bc8d1cfea
+  NEXT_PUBLIC_VERSION: v2.26.2-kafo.2
+  IMAGE_TAG: v2.26.2-kafo.2-d547ce85
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout source commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Fork tests
+        run: pnpm run test:kafo
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    env:
-      SOURCE_SHA: aa3bd418574561409bf9de36857096163608d356
-      NEXT_PUBLIC_VERSION: v2.26.2-kafo.1
-      IMAGE_TAG: v2.26.2-kafo.1-aa3bd418
     steps:
       - name: Checkout reviewed commit
         uses: actions/checkout@v4
