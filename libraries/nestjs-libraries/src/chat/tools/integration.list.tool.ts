@@ -40,6 +40,11 @@ export class IntegrationListTool implements AgentToolInterface {
             name: z.string(),
             picture: z.string(),
             platform: z.string(),
+            reconnectSuggested: z
+              .boolean()
+              .describe(
+                'True when reconnecting the channel adds features released after it was connected, see the Postiz calendar'
+              ),
           })
         ),
       }),
@@ -62,6 +67,10 @@ export class IntegrationListTool implements AgentToolInterface {
               platform: p.providerIdentifier,
               display: p.profile,
               type: p.type,
+              // Postiz Cloud's relay for self-hosted instances requires this
+              // field. No provider of this version has features a reconnect
+              // would add, so a reconnect is never suggested
+              reconnectSuggested: false,
               customer: p.customer
                 ? {
                     id: p.customer.id,
