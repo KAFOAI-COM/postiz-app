@@ -1,0 +1,65 @@
+# One-off check of the v2.26.2 to v2.30.0 database change on a throwaway Postgres with
+# synthetic rows: the upgrade, and what the older image does at startup after it.
+# Runs only on pushes to its own branch. No secrets, no deploy.
+name: Kafo migration check
+
+on:
+  push:
+    branches:
+      - orchestrator/postiz-app-4/migration-check
+
+permissions:
+  contents: read
+
+env:
+  OLD_SHA: d547ce85cbd5f5f9f96448d833a2e23bc8d1cfea
+  NEW_SHA: 7a2f191e6b65fd460ac23dd89271485c63329a70
+  SCHEMA: libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postiz
+
+jobs:
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postiz
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.OLD_SHA }}
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.NEW_SHA }}
+          path: new
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+      - name: Old schema, then synthetic rows
+        run: |
+          npx --yes prisma@6.5.0 db push --skip-generate --schema "old/$SCHEMA"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO \"User\" (id, email, \"providerName\", timezone, \"updatedAt\") VALUES ('u1', 'synthetic@example.com', 'LOCAL', 0, now())"
+      - name: Upgrade runs without a data-loss prompt
+        run: |
+          npx --yes prisma@6.5.0 db push --skip-generate --schema "new/$SCHEMA" </dev/null | tee up.log
+          ! grep -qi 'data loss' up.log
+          psql "$DATABASE_URL" -At -c "SELECT 'user kept, sendInfoEmails=' || \"sendInfoEmails\" FROM \"User\"" 
+          psql "$DATABASE_URL" -At -c "SELECT table_name || '.' || column_name FROM information_schema.columns WHERE column_name IN ('sendInfoEmails','sessionsValidAfter','note') ORDER BY 1"
+      - name: Second start on the new schema changes nothing
+        run: npx --yes prisma@6.5.0 db push --skip-generate --schema "new/$SCHEMA" </dev/null | tee again.log
+      - name: What an older image does at startup after the upgrade
+        run: |
+          set +e
+          npx --yes prisma@6.5.0 db push --skip-generate --schema "old/$SCHEMA" </dev/null > down.log 2>&1
+          code=$?
+          cat down.log
+          echo "RESULT old-image db push exit code: $code"
+          echo "old-image db push exit code: $code" >> "$GITHUB_STEP_SUMMARY"
