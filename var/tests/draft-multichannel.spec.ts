@@ -110,7 +110,7 @@ describe('DRAFT guard (PostsService.startWorkflow)', () => {
     await service.startWorkflow('facebook', 'post-1', 'org-1', 'QUEUE');
     expect(workflow.start).toHaveBeenCalledTimes(1);
     expect(workflow.start).toHaveBeenCalledWith(
-      'postWorkflowV112',
+      'postWorkflowV113',
       expect.objectContaining({ workflowId: 'post_post-1' }),
     );
   });
