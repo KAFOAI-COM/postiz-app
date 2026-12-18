@@ -1,0 +1,23 @@
+# One-off: runs the fork tests on one commit. Only on pushes to this branch, never merged.
+name: Kafo spec check
+on:
+  push:
+    branches: [orchestrator/postiz-app-4/spec-check]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 06cab3ac240d6a59d0c1cb91d721f30c8078f1a5
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run test:kafo
