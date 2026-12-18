@@ -5,7 +5,8 @@ export HOME="$RUNNER_TEMP/cli-home"
 mkdir -p "$HOME"
 export POSTIZ_API_KEY POSTIZ_API_URL=http://localhost:5000/api
 POSTIZ_API_KEY=$(jq -r .key "$STATE_FILE")
-cli() { npx --yes postiz@2.0.35 "$@"; }
+cd "$RUNNER_TEMP"
+cli() { npx --yes postiz@2.0.35 "$@" 2> >(grep -v "npm warn" >&2); }
 body() { sed '1d'; } # the first line is the CLI's own heading
 
 cli auth:status | grep 'Credentials are valid. 1 integration'

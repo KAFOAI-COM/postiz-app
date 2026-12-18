@@ -23,6 +23,7 @@ services:
     ports: ['127.0.0.1:5000:5000']
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_started }
       temporal: { condition: service_healthy }
   postgres:
     image: postgres:17.11-alpine

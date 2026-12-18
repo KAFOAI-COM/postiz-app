@@ -55,7 +55,8 @@ jobs:
           node .github/stack-check/check.mjs register
           docker compose exec -T postgres psql -U postiz -d postiz -v ON_ERROR_STOP=1 -c "INSERT INTO \"Integration\" (id, \"internalId\", \"organizationId\", name, \"providerIdentifier\", type, token, \"updatedAt\") SELECT 'synthetic-channel', 'synthetic', id, 'Synthetic', 'x', 'social', 'synthetic', now() FROM \"Organization\" LIMIT 1"
           node .github/stack-check/check.mjs tools old
-          docker compose exec -T postiz node -e "$(cat .github/stack-check/live-check.js)" | cut -c1-600
+          docker compose exec -T postiz node -e "$(cat .github/stack-check/live-check.js)" > live.txt || { cat live.txt; exit 1; }
+          cut -c1-9000 live.txt
       - name: 2. Upgrade
         env:
           POSTIZ_IMAGE: ${{ env.NEW_IMAGE }}
@@ -63,7 +64,8 @@ jobs:
           bash "$RUNNER_TEMP/up.sh"
           node .github/stack-check/check.mjs tools new --fields
           bash .github/stack-check/cli.sh
-          docker compose exec -T postiz node -e "$(cat .github/stack-check/live-check.js)" | cut -c1-600
+          docker compose exec -T postiz node -e "$(cat .github/stack-check/live-check.js)" > live.txt || { cat live.txt; exit 1; }
+          cut -c1-9000 live.txt
       - name: 3. Plain image rollback (expected not to start)
         env:
           POSTIZ_IMAGE: ${{ env.OLD_IMAGE }}
