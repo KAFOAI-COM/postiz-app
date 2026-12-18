@@ -1,6 +1,5 @@
 # One-off image build for the KAFO fork.
-# Source: fork PR #6 head (kafo/v2.26.2 after PRs #3, #4 and #5, plus the MCP output
-# fields Postiz Cloud's relay requires). Runs only on pushes to its own branch. It first
+# Source: fork PR #7 head (upstream v2.30.0 plus the KAFO patch set of PRs #3 to #6). Runs only on pushes to its own branch. It first
 # runs the fork tests (pnpm run test:kafo) on that commit, then checks out the exact commit
 # (not this branch), builds with the same Dockerfile and flags as
 # build-containers.yml, and pushes to this repository's GHCR package using the
@@ -21,9 +20,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_SHA: d547ce85cbd5f5f9f96448d833a2e23bc8d1cfea
-  NEXT_PUBLIC_VERSION: v2.26.2-kafo.2
-  IMAGE_TAG: v2.26.2-kafo.2-d547ce85
+  SOURCE_SHA: 7a2f191e6b65fd460ac23dd89271485c63329a70
+  NEXT_PUBLIC_VERSION: v2.30.0-kafo.1
+  IMAGE_TAG: v2.30.0-kafo.1-7a2f191e
 
 jobs:
   test:
@@ -42,7 +41,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
+          node-version: 22.24.0
           cache: pnpm
 
       - name: Install dependencies
