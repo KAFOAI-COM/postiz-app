@@ -61,6 +61,7 @@ jobs:
         run: |
           bash "$RUNNER_TEMP/up.sh"
           node .github/stack-check/check.mjs tools new --fields
+          bash .github/stack-check/cli.sh
       - name: 3. Plain image rollback (expected not to start)
         env:
           POSTIZ_IMAGE: ${{ env.OLD_IMAGE }}
