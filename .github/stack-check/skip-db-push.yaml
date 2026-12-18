@@ -1,0 +1,4 @@
+# The rollback start command: the image's own start without prisma-db-push.
+services:
+  postiz:
+    command: ['sh', '-c', 'nginx && (pm2 delete all || true) && pnpm run --parallel pm2 && pm2 logs']
