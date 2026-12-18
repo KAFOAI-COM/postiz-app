@@ -149,6 +149,14 @@ export class BadBody extends ApplicationFailure {
   }
 }
 
+// A provider @Tool refused the request for a known reason. Only a fixed
+// message and code may be used, they are returned to API callers as a 403.
+export class ToolRefusedError extends Error {
+  constructor(message: string, public readonly code: string) {
+    super(message);
+  }
+}
+
 export class NotEnoughScopes {
   constructor(
     public message = 'Not enough scopes, when choosing a provider, please add all the scopes'
