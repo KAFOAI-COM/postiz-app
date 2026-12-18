@@ -20,9 +20,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_SHA: 7a2f191e6b65fd460ac23dd89271485c63329a70
+  SOURCE_SHA: 24b537dbbb24b9ca30a583d68ddf93ac588cf33f
   NEXT_PUBLIC_VERSION: v2.30.0-kafo.1
-  IMAGE_TAG: v2.30.0-kafo.1-7a2f191e
+  IMAGE_TAG: v2.30.0-kafo.1-24b537db
 
 jobs:
   test:
