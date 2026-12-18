@@ -1,0 +1,7 @@
+services:
+  postiz:
+    environment: { MASTODON_URL: 'http://mock:8080', MASTODON_CLIENT_ID: synthetic, MASTODON_CLIENT_SECRET: synthetic, DISABLE_SSRF_PROTECTION: 'true' }
+  mock:
+    image: node:22-alpine
+    command: ['node', '/mock.js']
+    volumes: ['./mock.js:/mock.js:ro']

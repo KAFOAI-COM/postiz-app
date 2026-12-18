@@ -1,12 +1,12 @@
-# One-off check on a throwaway stack with the published images and synthetic data: the
-# older image, the upgrade, a plain rollback, and a rollback that skips the schema push.
+# One-off check on a throwaway stack with the published images and synthetic data: posts queued
+# on the older image are sent once after the upgrade and a restart, by a stand-in Mastodon.
 # Runs only on pushes to its own branch. No secrets, no deploy, no social network calls.
-name: Kafo stack check
+name: Kafo timer check
 
 on:
   push:
     branches:
-      - orchestrator/postiz-app-4/migration-check
+      - orchestrator/postiz-app-4/timer-check
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ permissions:
 env:
   OLD_IMAGE: ghcr.io/kafoai-com/postiz-app:v2.26.2-kafo.2-d547ce85
   NEW_IMAGE: ghcr.io/kafoai-com/postiz-app:v2.30.0-kafo.1-24b537db
-  COMPOSE_FILE: .github/stack-check/compose.yaml
+  COMPOSE_FILE: .github/stack-check/compose.yaml:.github/stack-check/timer.yaml
 
 jobs:
   stack:
@@ -47,49 +47,42 @@ jobs:
           docker compose exec -T postiz pm2 jlist | jq -r '.[] | "\(.name) \(.pm2_env.status) restarts=\(.pm2_env.restart_time)"'
           test "$(docker compose exec -T postiz pm2 jlist | jq '[.[] | select(.pm2_env.status == "online")] | length')" = 3
           SH
-      - name: 1. Older image on an empty database
+      - name: Fetch both images first
+        run: docker pull -q "$OLD_IMAGE" && docker pull -q "$NEW_IMAGE" && df -h / | tail -1
+      - name: 1. Queue posts on the older image
         env:
           POSTIZ_IMAGE: ${{ env.OLD_IMAGE }}
         run: |
+          docker compose up -d mock
           bash "$RUNNER_TEMP/up.sh"
           node .github/stack-check/check.mjs register
-          docker compose exec -T postgres psql -U postiz -d postiz -v ON_ERROR_STOP=1 -c "INSERT INTO \"Integration\" (id, \"internalId\", \"organizationId\", name, \"providerIdentifier\", type, token, \"updatedAt\") SELECT 'synthetic-channel', 'synthetic', id, 'Synthetic', 'x', 'social', 'synthetic', now() FROM \"Organization\" LIMIT 1"
-          node .github/stack-check/check.mjs tools old
-          docker compose exec -T postiz node -e "$(cat .github/stack-check/live-check.js)" > live.txt || { cat live.txt; exit 1; }
-          cut -c1-9000 live.txt
-      - name: 2. Upgrade
+          node .github/stack-check/timer.mjs 9
+          date -d '+9 minutes' +%s > "$RUNNER_TEMP/due"
+          sleep 90
+          docker compose logs mock | grep SENT
+          docker compose exec -T postiz node -e "$(cat .github/stack-check/jobs.js)"
+      - name: 2. Upgrade, then restart once more, before they are due
         env:
           POSTIZ_IMAGE: ${{ env.NEW_IMAGE }}
         run: |
           bash "$RUNNER_TEMP/up.sh"
-          node .github/stack-check/check.mjs tools new --fields
-          bash .github/stack-check/cli.sh
-          docker compose exec -T postiz node -e "$(cat .github/stack-check/live-check.js)" > live.txt || { cat live.txt; exit 1; }
-          cut -c1-9000 live.txt
-      - name: 3. Plain image rollback (expected not to start)
-        env:
-          POSTIZ_IMAGE: ${{ env.OLD_IMAGE }}
-        run: |
-          docker compose up -d postiz
-          timeout 180 docker compose wait postiz || echo "RESULT wait ended with $?"
-          docker compose ps -a postiz
-          docker compose logs --tail 25 postiz
-          if curl -fsS -m 5 http://localhost:5000/api/auth/can-register; then echo "RESULT plain rollback started"; else echo "RESULT plain rollback did not start"; fi
-      - name: 4. Rollback that skips the schema push
-        env:
-          POSTIZ_IMAGE: ${{ env.OLD_IMAGE }}
-          COMPOSE_FILE: .github/stack-check/compose.yaml:.github/stack-check/skip-db-push.yaml
-        run: |
+          docker compose restart postiz
           bash "$RUNNER_TEMP/up.sh"
-          node .github/stack-check/check.mjs tools rolled-back
-      - name: 5. Forward again
+          test "$(date +%s)" -lt "$(cat "$RUNNER_TEMP/due")"
+          test "$(docker compose logs mock | grep -c SENT)" = 1
+          docker compose exec -T postiz node -e "$(cat .github/stack-check/jobs.js)"
+      - name: 3. Each is sent once
         env:
           POSTIZ_IMAGE: ${{ env.NEW_IMAGE }}
         run: |
-          bash "$RUNNER_TEMP/up.sh"
-          node .github/stack-check/check.mjs tools forward --fields
+          while [ "$(date +%s)" -lt "$(( $(cat "$RUNNER_TEMP/due") + 300 ))" ]; do sleep 5; done
+          docker compose logs mock | grep SENT
+          docker compose exec -T postiz node -e "$(cat .github/stack-check/jobs.js)" | tee jobs.txt
+          for k in CONTROL SINGLE REPEAT; do test "$(docker compose logs mock | grep SENT | grep -c "$k")" = 1; done
+          test "$(grep 'JOB REPEAT' jobs.txt | grep -o RUNNING | wc -l)" = 1
+          echo "RESULT each queued post was sent once, and the daily one waits for tomorrow"
       - name: Logs
         if: failure()
         env:
           POSTIZ_IMAGE: ${{ env.NEW_IMAGE }}
-        run: docker compose logs --tail 150
+        run: docker compose logs mock && docker compose logs --tail 120 postiz
