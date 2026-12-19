@@ -15,6 +15,8 @@ module.exports = {
       '<rootDir>/libraries/nestjs-libraries/src/integrations/social.abstract.ts',
     '^@gitroom/nestjs-libraries/integrations/dashboard.function.decorator$':
       '<rootDir>/libraries/nestjs-libraries/src/integrations/dashboard.function.decorator.ts',
+    '^@gitroom/nestjs-libraries/integrations/social/facebook.provider$':
+      '<rootDir>/libraries/nestjs-libraries/src/integrations/social/facebook.provider.ts',
     '^@gitroom/nestjs-libraries/integrations/social/tiktok.creator-info.error$':
       '<rootDir>/libraries/nestjs-libraries/src/integrations/social/tiktok.creator-info.error.ts',
     '^@gitroom/helpers/utils/has.extension$':
