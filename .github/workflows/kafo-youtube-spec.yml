@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  FIX: c8a116de054c2a770c4f1e0748c0d7c546429a7c
-  SOURCE: libraries/nestjs-libraries/src/integrations/social/youtube.provider.ts
+  FIX: ff43f81984bd6a00f1b166da3f83d04a74b90e0a
+  SOURCE: libraries apps
 
 jobs:
   spec:
@@ -33,8 +33,13 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Before the fix (must fail)
         run: |
-          git checkout -q HEAD~1 -- "$SOURCE"
+          git checkout -q HEAD~1 -- $SOURCE
           if pnpm run test:kafo youtube.channel-owner; then echo "::error::the tests pass without the fix"; exit 1; fi
-          git checkout -q HEAD -- "$SOURCE"
+          git checkout -q HEAD -- $SOURCE
       - name: After the fix (all fork tests)
         run: git diff --exit-code HEAD && pnpm run test:kafo --verbose
+      - name: The server parts still build
+        run: |
+          pnpm run prisma-generate
+          pnpm run build:backend
+          pnpm run build:orchestrator
