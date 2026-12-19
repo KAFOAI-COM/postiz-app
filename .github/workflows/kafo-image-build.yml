@@ -1,5 +1,5 @@
 # One-off image build for the KAFO fork.
-# Source: fork PRs #9, #10 and the "not set up" fix merged onto kafo/v2.30.0. Runs only on pushes to its own branch. It first
+# Source: the merged head of kafo/v2.30.0, with fork PRs #9, #10 and #11. Runs only on pushes to its own branch. It first
 # runs the fork tests (pnpm run test:kafo) on that commit, then checks out the exact commit
 # (not this branch), builds with the same Dockerfile and flags as
 # build-containers.yml, and pushes to this repository's GHCR package using the
@@ -20,9 +20,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_SHA: 8aeee5adea85b5c633dbf267f935f5567d11bb8f
+  SOURCE_SHA: a1dfd0166f5ccee25d5a2a3c885a30e0404cb4c4
   NEXT_PUBLIC_VERSION: v2.30.0-kafo.2
-  IMAGE_TAG: v2.30.0-kafo.2-8aeee5ad
+  IMAGE_TAG: v2.30.0-kafo.2-a1dfd016
 
 jobs:
   test:
