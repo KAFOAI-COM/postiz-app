@@ -1,5 +1,5 @@
 # One-off image build for the KAFO fork.
-# Source: fork PR #7 head (upstream v2.30.0 plus the KAFO patch set of PRs #3 to #6). Runs only on pushes to its own branch. It first
+# Source: fork PR #9 head (kafo/v2.30.0 plus the YouTube fixes). Runs only on pushes to its own branch. It first
 # runs the fork tests (pnpm run test:kafo) on that commit, then checks out the exact commit
 # (not this branch), builds with the same Dockerfile and flags as
 # build-containers.yml, and pushes to this repository's GHCR package using the
@@ -20,9 +20,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_SHA: 24b537dbbb24b9ca30a583d68ddf93ac588cf33f
-  NEXT_PUBLIC_VERSION: v2.30.0-kafo.1
-  IMAGE_TAG: v2.30.0-kafo.1-24b537db
+  SOURCE_SHA: 191e8454e698456532e3de8ea8347474ccd9297a
+  NEXT_PUBLIC_VERSION: v2.30.0-kafo.2
+  IMAGE_TAG: v2.30.0-kafo.2-191e8454
 
 jobs:
   test:
