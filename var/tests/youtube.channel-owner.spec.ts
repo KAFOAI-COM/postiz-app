@@ -36,7 +36,9 @@ jest.mock('googleapis', () => ({
   },
 }));
 jest.mock('sharp', () => jest.fn(), { virtual: true });
-jest.mock('dayjs', () => jest.fn(), { virtual: true });
+jest.mock('dayjs', () => Object.assign(jest.fn(), { extend: jest.fn() }), {
+  virtual: true,
+});
 jest.mock(
   '@gitroom/nestjs-libraries/temporal/temporal.heartbeat',
   () => ({ setHeartbeatDetails: jest.fn() }),
@@ -52,7 +54,11 @@ jest.mock(
   () => ({ YoutubeSettingsDto: class {} }),
   { virtual: true },
 );
-jest.mock('@gitroom/helpers/utils/timer', () => ({}), { virtual: true });
+jest.mock(
+  '@gitroom/helpers/utils/timer',
+  () => ({ timer: async () => undefined }),
+  { virtual: true },
+);
 jest.mock(
   '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher',
   () => ({}),
@@ -64,15 +70,12 @@ import { NotEnoughScopes } from '@gitroom/nestjs-libraries/integrations/social.a
 import { loadController } from './controller-mocks';
 
 const libraries = 'libraries/nestjs-libraries/src/';
-const noWait = { timer: async () => undefined };
 const { RefreshIntegrationService, RefreshLater } = loadController(
   `${libraries}integrations/refresh.integration.service.ts`,
-  { '@gitroom/helpers/utils/timer': noWait },
 );
 const { PostActivity } = loadController(
   'apps/orchestrator/src/activities/post.activity.ts',
   {
-    '@gitroom/helpers/utils/timer': noWait,
     '@gitroom/nestjs-libraries/integrations/refresh.integration.service': {
       RefreshIntegrationService,
       RefreshLater,
