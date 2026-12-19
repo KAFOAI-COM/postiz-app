@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  POSTIZ_IMAGE: ghcr.io/kafoai-com/postiz-app@sha256:005f83693ececb641cb9b8d6564a0fb4467f19a6929c4ff2fc0802ea5d5fa903
+  POSTIZ_IMAGE: ghcr.io/kafoai-com/postiz-app@sha256:75ef63439df4b3148ef0d6b827db59edd8db03f166593c312054db783f576a51
   COMPOSE_FILE: .github/stack-check/compose.yaml:.github/stack-check/youtube.yaml
 
 jobs:
