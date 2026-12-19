@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  FIX: bb93dd7fbd843d7d1dd6a884a548ddde4b28c5a5
+  FIX: a5406a3c82024631128100e1d9e73572d57e8284
   SOURCE: libraries apps
 
 jobs:
