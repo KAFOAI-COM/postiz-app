@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  FIX: f53e0c139b17da988f7a38358c6da5a12b931e62
+  FIX: 832c886476a47c70c3f195fcb60b3a915b4dff40
   SOURCE: libraries apps
 
 jobs:
@@ -33,8 +33,8 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Before the fix (must fail)
         run: |
-          git checkout -q a1dfd0166f5ccee25d5a2a3c885a30e0404cb4c4 -- $SOURCE
-          if pnpm run test:kafo --verbose meta.publish-once late-posts app-keys connect-not-set-up youtube.channel-owner; then echo "::error::the tests pass without the fix"; exit 1; fi
+          git checkout -q 3917151b921d2ec7110ab5f4c39f616f04c470c4 -- $SOURCE
+          if pnpm run test:kafo --verbose late-posts app-keys; then echo "::error::the tests pass without the fix"; exit 1; fi
           git checkout -q HEAD -- $SOURCE
       - name: After the fix (all fork tests)
         run: git diff --exit-code HEAD && pnpm run test:kafo --verbose
