@@ -78,7 +78,6 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     'https://www.googleapis.com/auth/youtube.force-ssl',
     'https://www.googleapis.com/auth/youtube.readonly',
     'https://www.googleapis.com/auth/youtube.upload',
-    'https://www.googleapis.com/auth/youtubepartner',
     'https://www.googleapis.com/auth/yt-analytics.readonly',
   ];
 
@@ -416,10 +415,11 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     try {
       const response = await youtubeClient.channels.list({
         part: ['snippet', 'contentDetails', 'statistics'],
-        id: [data.id],
+        // an id lookup returns any public channel, also one this login can't post to
+        mine: true,
       });
 
-      const channel = response.data.items?.[0];
+      const channel = (response.data.items || []).find((p) => p.id === data.id);
 
       if (!channel) {
         throw new Error('Channel not found');
