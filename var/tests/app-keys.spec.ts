@@ -1,3 +1,16 @@
+jest.mock('sharp', () => jest.fn(), { virtual: true });
+jest.mock(
+  '@gitroom/nestjs-libraries/temporal/temporal.heartbeat',
+  () => ({ setHeartbeatDetails: jest.fn() }),
+  { virtual: true },
+);
+jest.mock('@gitroom/helpers/utils/timer', () => ({}), { virtual: true });
+jest.mock(
+  '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher',
+  () => ({}),
+  { virtual: true },
+);
+
 import { loadController } from './controller-mocks';
 
 // The channel types whose sign-in address doesn't show a missing key
