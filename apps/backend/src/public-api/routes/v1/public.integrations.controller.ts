@@ -387,7 +387,7 @@ export class PublicIntegrationsController {
 
     try {
       const { codeVerifier, state, url } =
-        await integrationProvider.generateAuthUrl();
+        await this._integrationManager.generateAuthUrl(integrationProvider);
 
       if (refresh) {
         // The callback matches the channel by its provider account id, while
@@ -415,6 +415,9 @@ export class PublicIntegrationsController {
 
       return { url };
     } catch (err) {
+      if (err instanceof HttpException) {
+        throw new HttpException({ msg: err.message }, err.getStatus());
+      }
       throw new HttpException({ msg: 'Failed to generate auth URL' }, 500);
     }
   }

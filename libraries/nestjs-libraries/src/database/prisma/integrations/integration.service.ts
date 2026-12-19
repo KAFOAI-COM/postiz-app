@@ -949,7 +949,8 @@ export class IntegrationService {
       : undefined;
 
     try {
-      const { codeVerifier, state, url } = await provider.generateAuthUrl();
+      const { codeVerifier, state, url } =
+        await this._integrationManager.generateAuthUrl(provider);
 
       await ioRedis.set(`organization:${state}`, org, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
@@ -964,6 +965,9 @@ export class IntegrationService {
 
       return { url };
     } catch (err) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
       throw new HttpException(
         'Failed to generate auth URL',
         HttpStatus.INTERNAL_SERVER_ERROR
