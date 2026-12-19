@@ -110,6 +110,27 @@ describe('a channel type without app keys', () => {
   });
 });
 
+describe('a channel type whose address does not show its keys', () => {
+  it('is refused without keys, before its address is asked for', async () => {
+    answerWith('undefined||state');
+    provider.hasAppKeys = () => false;
+    await expect(connectFromDashboard()).resolves.toEqual({
+      err: true,
+      msg: message,
+    });
+    expect(provider.generateAuthUrl).not.toHaveBeenCalled();
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('gets its address with keys', async () => {
+    answerWith('key||state');
+    provider.hasAppKeys = () => true;
+    await expect(connectFromDashboard()).resolves.toEqual({
+      url: 'key||state',
+    });
+  });
+});
+
 describe('a channel type that can be connected', () => {
   it.each([
     'https://www.instagram.com/oauth/authorize?client_id=123&redirect_uri=x',

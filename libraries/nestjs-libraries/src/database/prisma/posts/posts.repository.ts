@@ -68,8 +68,10 @@ export class PostsRepository {
           disabled: false,
           deletedAt: null,
         },
+        // a day longer than a post may wait (LATE_LIMIT_MS), so a post that
+        // reached the limit is still found and marked as failed
         publishDate: {
-          gte: dayjs.utc().subtract(2, 'day').toDate(),
+          gte: dayjs.utc().subtract(3, 'day').toDate(),
           lt: dayjs.utc().toDate(),
         },
         state: 'QUEUE',
@@ -81,10 +83,13 @@ export class PostsRepository {
         organizationId: true,
         integration: {
           select: {
+            id: true,
+            name: true,
             providerIdentifier: true,
           },
         },
         publishDate: true,
+        intervalInDays: true,
       },
     });
   }

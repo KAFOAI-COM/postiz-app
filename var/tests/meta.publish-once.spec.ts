@@ -68,6 +68,7 @@ beforeEach(() => {
   routes = [];
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
   global.fetch = (async (url: string, options: any) => {
     calls.push({ url, body: options?.body && JSON.parse(options.body) });
     const route = routes.find(([address]) => address.test(url));
@@ -186,7 +187,10 @@ describe('Facebook publishes once', () => {
     ];
     await expect(
       post({ text_format_preset_id: '123' }),
-    ).rejects.toMatchObject(unconfirmed);
+    ).rejects.toMatchObject({
+      ...unconfirmed,
+      message: expect.stringMatching(/did not confirm this post.*background/),
+    });
     expect(sent(/\/feed\?/)).toHaveLength(1);
   });
 
@@ -247,6 +251,67 @@ describe('Instagram publishes once', () => {
   const publish = /\/media_publish\?/;
   const container = /\/container\?/;
 
+  // a comment sent to the container's id would fail and mark a live post failed
+  const noId = { postId: '', note: expect.stringContaining('first comment') };
+
+  describe.each(['single', 'carousel'] as const)('%s', (postType) => {
+    const media = (caption: string, minutesAgo = 1) =>
+      answer(200, {
+        data: [
+          {
+            id: 'media',
+            caption,
+            timestamp: new Date(Date.now() - minutesAgo * 60000).toISOString(),
+          },
+        ],
+      });
+    const pendingData = {
+      type: 'graph.facebook.com',
+      postType,
+      containers: ['container'],
+      message: 'Hello',
+      ...(postType === 'carousel' ? { carouselId: 'container' } : {}),
+    };
+    const recent = /\/page\/media\?/;
+
+    it.each(['finalizePost', 'checkPostStatus'] as const)(
+      'finds the media of a published post in %s',
+      async (step) => {
+        routes = [
+          [publish, [serverError]],
+          [container, [status('PUBLISHED')]],
+          [recent, [media('Hello')]],
+          [/\/media\?fields=permalink/, [answer(200, { permalink: 'link' })]],
+        ];
+        await expect(
+          provider[step]('token', pendingData, integration),
+        ).resolves.toEqual({
+          status: 'completed',
+          postId: 'media',
+          releaseURL: 'link',
+        });
+      },
+    );
+
+    it.each([
+      ['another caption', media('Other')],
+      ['an old post with the caption', media('Hello', 60)],
+      ['no answer', serverError],
+    ])('gives no id with %s', async (_, reply) => {
+      routes = [
+        [container, [status('PUBLISHED')]],
+        [recent, [reply]],
+      ];
+      await expect(
+        provider.checkPostStatus('token', pendingData, integration),
+      ).resolves.toEqual({
+        status: 'completed',
+        releaseURL: 'https://www.instagram.com/kafo',
+        ...noId,
+      });
+    });
+  });
+
   describe.each(['single', 'carousel', 'stories'] as const)('%s', (type) => {
     // a story is also looked up before it is published
     const before = type === 'stories' ? [status('FINISHED')] : [];
@@ -260,8 +325,8 @@ describe('Instagram publishes once', () => {
         ];
         await expect(finalize(type)).resolves.toEqual({
           status: 'completed',
-          postId: 'container',
           releaseURL: 'https://www.instagram.com/kafo',
+          ...(type === 'stories' ? { postId: 'container' } : noId),
         });
         expect(sent(publish)).toHaveLength(1);
       },

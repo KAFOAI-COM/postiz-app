@@ -304,6 +304,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       body.includes('invalid_grant') ||
       body.includes('youtubeSignupRequired') ||
       body.includes('authenticatedUserAccountSuspended') ||
+      body.includes('authenticatedUserAccountClosed') ||
       (err?.response?.status === 401 && !body.includes('invalid_client'))
     );
   }
@@ -419,6 +420,11 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       if (body.includes('authenticatedUserAccountSuspended')) {
         throw new NotEnoughScopes(
           'YouTube reports the account of this channel as suspended, please check its status in YouTube Studio and try again once it is resolved'
+        );
+      }
+      if (body.includes('authenticatedUserAccountClosed')) {
+        throw new NotEnoughScopes(
+          'YouTube reports the account of this channel as closed, please connect the Google account that owns your channel'
         );
       }
       throw error;

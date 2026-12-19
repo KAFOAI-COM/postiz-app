@@ -212,6 +212,10 @@ export interface SocialProvider
     ISocialMediaIntegration {
   identifier: string;
   refreshWait?: boolean;
+  // False when the app keys of this server are missing. Only for a provider
+  // whose sign-in address doesn't show it: an empty client_id or client_key in
+  // the address is recognized without it (see IntegrationManager).
+  hasAppKeys?(): boolean;
   // A token rejected by finalizePost means its mutation did not run (it makes
   // one mutating call): the post activity then refreshes the token and repeats
   // finalizePost itself. Without it the workflow refreshes and goes back to

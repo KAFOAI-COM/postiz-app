@@ -80,6 +80,10 @@ export class FarcasterProvider
     };
   }
 
+  hasAppKeys() {
+    return !!process.env.NEYNAR_CLIENT_ID;
+  }
+
   async generateAuthUrl() {
     const state = makeSecureId(17);
     return {

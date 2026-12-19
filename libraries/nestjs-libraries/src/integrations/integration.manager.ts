@@ -98,13 +98,16 @@ export class IntegrationManager {
 
   // Every connect starts here. A provider whose app keys are not set on this
   // server builds a sign-in address without a client id: say so instead of
-  // sending the person to an error page of the platform.
+  // sending the person to an error page of the platform. hasAppKeys answers it
+  // for the providers with another kind of address.
   async generateAuthUrl(
     provider: SocialProvider,
     clientInformation?: ClientInformation
   ) {
-    const auth = await provider.generateAuthUrl(clientInformation);
-    if (/[?&]client_(id|key)=(undefined)?(&|$)/.test(auth.url)) {
+    const auth =
+      provider.hasAppKeys?.() !== false &&
+      (await provider.generateAuthUrl(clientInformation));
+    if (!auth || /[?&]client_(id|key)=(undefined)?(&|$)/.test(auth.url)) {
       throw new HttpException(
         `${provider.name.replace(/\s+/g, ' ')} is not set up on this server`,
         HttpStatus.BAD_REQUEST

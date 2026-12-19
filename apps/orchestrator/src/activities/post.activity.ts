@@ -21,6 +21,7 @@ import { timer } from '@gitroom/helpers/utils/timer';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
+import { Context } from '@temporalio/activity';
 import { TypedSearchAttributes } from '@temporalio/common';
 import {
   organizationId,
@@ -97,6 +98,23 @@ function reanchorInterval(post: any) {
   return { ...post, publishDate: new Date(next) };
 }
 
+// The missing-posts sweep starts a waiting post again every hour (a platform
+// that cannot renew the access of a channel, see RefreshLater). Tell the user
+// after a few hours, and give up after two days.
+const LATE_NOTICE_MS = 3 * 60 * 60 * 1000;
+const LATE_LIMIT_MS = 47 * 60 * 60 * 1000;
+
+type LatePost = Awaited<
+  ReturnType<PostsService['searchForMissingThreeHoursPosts']>
+>[number];
+
+// The workflows give refreshTokenWithCause this many attempts, then the run ends
+const REFRESH_ATTEMPTS = 3;
+
+// The error types that end a run of the post workflow. Any other one is tried
+// again, and ends as a text once the attempts are used up.
+const FINAL_ERRORS = ['bad_body', 'refresh_token', RefreshLater.name];
+
 @Injectable()
 @Activity()
 export class PostActivity {
@@ -123,6 +141,17 @@ export class PostActivity {
       // the list can be long, the post may have been published since it was loaded
       const current = await this._postService.getPostState(post.id);
       if (current?.state !== 'QUEUE') {
+        continue;
+      }
+
+      // the date of a repeating post is the one of its first run and says
+      // nothing about how late it is, see reanchorInterval
+      const late = post.intervalInDays
+        ? 0
+        : Date.now() - new Date(post.publishDate).getTime();
+
+      if (late >= LATE_LIMIT_MS) {
+        await this.failLatePost(post);
         continue;
       }
 
@@ -154,7 +183,89 @@ export class PostActivity {
             },
           ]),
         });
+
+      if (late >= LATE_NOTICE_MS) {
+        await this.informLatePost(post);
+      }
     }
+  }
+
+  private async informLatePost(post: LatePost) {
+    const { id, name, providerIdentifier } = post.integration;
+    if (!(await this._postService.firstNotice(`late:${id}`, 24 * 60 * 60))) {
+      return;
+    }
+
+    const reason = await this._postService.getWaitingReason(id);
+    await this._notificationService.inAppNotification(
+      post.organizationId,
+      `Your posts to ${providerIdentifier} for ${name} are waiting`,
+      `Your posts to ${providerIdentifier} for ${name} are waiting${
+        reason ? `: ${reason}` : ''
+      }. We try again every hour. A post that still waits after two days is marked as failed.`,
+      true,
+      false,
+      'info'
+    );
+  }
+
+  private async failLatePost(post: LatePost) {
+    // an open run can still publish the post, look again in the next hour
+    try {
+      const { status } = await this._temporalService.client
+        .getRawClient()
+        .workflow.getHandle(`post_${post.id}`)
+        .describe();
+      if (status.name === 'RUNNING') {
+        return;
+      }
+    } catch (err) {
+      if ((err as Error)?.name !== 'WorkflowNotFoundError') {
+        return;
+      }
+    }
+
+    const { id, name, providerIdentifier } = post.integration;
+    const reason = await this._postService.getWaitingReason(id);
+    const error = `We tried for two days and could not publish it${
+      reason ? `: ${reason}` : ''
+    }`;
+
+    await this._postService.changeState(post.id, 'ERROR', error, post);
+    await this._notificationService.inAppNotification(
+      post.organizationId,
+      `We couldn't post to ${providerIdentifier} for ${name}`,
+      `We couldn't post to ${providerIdentifier} for ${name}. ${error}. Please check the channel and schedule the post again.`,
+      true,
+      false,
+      'fail'
+    );
+  }
+
+  // Every run of a repeating post plans the next one when it is done: a run that
+  // ends with an error ends the repetition too.
+  private async informRepeatStopped(post: {
+    id: string;
+    organizationId: string;
+    intervalInDays?: number | null;
+    integration?: { name: string; providerIdentifier: string } | null;
+  }) {
+    if (
+      !post?.intervalInDays ||
+      !(await this._postService.firstNotice(`repeat:${post.id}`, 60 * 60))
+    ) {
+      return;
+    }
+
+    const { name, providerIdentifier } = post.integration || {};
+    await this._notificationService.inAppNotification(
+      post.organizationId,
+      `Your repeating post to ${providerIdentifier} for ${name} has stopped`,
+      `Your repeating post to ${providerIdentifier} for ${name} has stopped: its last run did not finish, so it will not be posted again. Please check the account and schedule the post again.`,
+      true,
+      false,
+      'fail'
+    );
   }
 
   // true when it is the first post of its channel with a note
@@ -582,6 +693,19 @@ export class PostActivity {
   @ActivityMethod()
   async changeState(id: string, state: State, err?: any, body?: any) {
     await this._postService.changeState(id, state, err, body);
+
+    const final =
+      typeof err === 'string'
+        ? err !== 'Already posted'
+        : !!err?.cause?.timeoutType || FINAL_ERRORS.includes(err?.cause?.type);
+    if (state === 'ERROR' && final && Array.isArray(body)) {
+      // a failed notice must not repeat the change
+      try {
+        await this.informRepeatStopped(body[0]);
+      } catch (e) {
+        console.error(`Could not inform about the repeating post ${id}:`, e);
+      }
+    }
   }
 
   @ActivityMethod()
@@ -753,6 +877,7 @@ export class PostActivity {
       // the activity is retried, and after its last attempt the run fails with
       // the post still in QUEUE: the missing-posts sweep starts it again
       if (err instanceof RefreshLater) {
+        await this.refreshLater(integration, err);
         throw err;
       }
 
@@ -761,6 +886,35 @@ export class PostActivity {
         cause || (err as Error)?.message || ''
       );
       return false;
+    }
+  }
+
+  // Only informs: the renewal is tried again whatever happens here
+  private async refreshLater(integration: Integration, err: RefreshLater) {
+    try {
+      await this._postService.setWaitingReason(integration.id, err.message);
+
+      // The sweep only starts posts in QUEUE: a later run of a repeating post
+      // (its post was published before) is not started again by anyone
+      const { attempt, workflowExecution } = Context.current().info;
+      const [, postId] =
+        /^post_([^_]+)/.exec(workflowExecution?.workflowId || '') || [];
+      if (attempt < REFRESH_ATTEMPTS || !postId) {
+        return;
+      }
+
+      const post = await this._postService.getPostById(
+        postId,
+        integration.organizationId
+      );
+      if (post && post.state !== 'QUEUE') {
+        await this.informRepeatStopped(post);
+      }
+    } catch (e) {
+      console.error(
+        `Could not inform about the waiting posts of integration ${integration.id}:`,
+        e
+      );
     }
   }
 }

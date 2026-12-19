@@ -90,6 +90,25 @@ export class PostsService {
     return this._postRepository.getPostState(id);
   }
 
+  // why the posts of a channel wait, kept a little longer than the hour until
+  // the missing-posts sweep tries them again
+  async setWaitingReason(integrationId: string, reason: string) {
+    await ioRedis.set(`waiting:${integrationId}`, reason, 'EX', 2 * 60 * 60);
+  }
+
+  getWaitingReason(integrationId: string) {
+    return ioRedis.get(`waiting:${integrationId}`);
+  }
+
+  // true once per period, so a notice about the same thing is not repeated
+  async firstNotice(about: string, seconds: number) {
+    if (await ioRedis.get(`notice:${about}`)) {
+      return false;
+    }
+    await ioRedis.set(`notice:${about}`, '1', 'EX', seconds);
+    return true;
+  }
+
   updatePost(id: string, postId: string, releaseURL: string) {
     return this._postRepository.updatePost(id, postId, releaseURL);
   }

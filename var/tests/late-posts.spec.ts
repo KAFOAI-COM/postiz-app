@@ -1,0 +1,231 @@
+import { loadSource } from './controller-mocks';
+
+class RefreshLater extends Error {}
+const info = { attempt: 3, workflowExecution: { workflowId: '' } };
+const { PostActivity } = loadSource(
+  'apps/orchestrator/src/activities/post.activity.ts',
+  {
+    '@gitroom/nestjs-libraries/integrations/refresh.integration.service': {
+      RefreshLater,
+    },
+    '@temporalio/activity': { Context: { current: () => ({ info }) } },
+    '@temporalio/common': { TypedSearchAttributes: class {} },
+  },
+);
+const store = new Map<string, string>();
+const { PostsService } = loadSource(
+  'libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts',
+  {
+    '@gitroom/nestjs-libraries/redis/redis.service': {
+      ioRedis: {
+        get: async (key: string) => store.get(key),
+        set: async (key: string, value: string) => store.set(key, value),
+      },
+    },
+  },
+);
+
+const hour = 60 * 60 * 1000;
+const integration = {
+  id: 'channel',
+  organizationId: 'org',
+  name: 'Kafo',
+  providerIdentifier: 'youtube',
+};
+const late = (hours: number, more = {}) => ({
+  id: 'post',
+  organizationId: 'org',
+  integration,
+  publishDate: new Date(Date.now() - hours * hour),
+  intervalInDays: null,
+  ...more,
+});
+
+let posts: any[];
+let run: () => Promise<any>;
+let current: any;
+const start = jest.fn();
+const notify = jest.fn();
+const changeState = jest.fn();
+const refresh = jest.fn();
+
+const service = Object.create(PostsService.prototype);
+service._postRepository = {
+  searchForMissingThreeHoursPosts: async () => posts,
+  getPostState: async () => ({ state: 'QUEUE' }),
+  getPostById: async () => current,
+  changeState,
+};
+const temporal = {
+  client: {
+    getRawClient: () => ({
+      workflow: {
+        signalWithStart: start,
+        getHandle: () => ({ describe: () => run() }),
+      },
+    }),
+  },
+};
+const activity = new PostActivity(
+  service,
+  { inAppNotification: notify },
+  { getSocialIntegration: () => ({}) },
+  { decryptTokens: async (p: any) => p },
+  { refresh, setBetweenSteps: jest.fn() },
+  null,
+  temporal,
+);
+const notRunning = async () => {
+  throw Object.assign(new Error(), { name: 'WorkflowNotFoundError' });
+};
+const sweep = () => activity.searchForMissingThreeHoursPosts();
+const reason = 'YouTube could not renew the access to this channel right now';
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  store.clear();
+  run = notRunning;
+  current = undefined;
+  notify.mockResolvedValue(undefined);
+  info.attempt = 3;
+  info.workflowExecution.workflowId = 'post_post';
+  refresh.mockRejectedValue(new RefreshLater(reason));
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('a post that waits for its platform', () => {
+  it('is started again every hour, without a notice at first', async () => {
+    posts = [late(1), late(2.9)];
+    await sweep();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is reported after three hours, once per channel, with the reason', async () => {
+    await expect(
+      activity.refreshTokenWithCause(integration, ''),
+    ).rejects.toBeInstanceOf(RefreshLater);
+    posts = [late(4), late(5, { id: 'second' })];
+    await sweep();
+    await sweep();
+    expect(start).toHaveBeenCalledTimes(4);
+    expect(changeState).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][2]).toContain(reason);
+  });
+
+  it('fails with the reason before the sweep stops looking at it', async () => {
+    store.set('waiting:channel', reason);
+    posts = [late(47.5)];
+    await sweep();
+    expect(start).not.toHaveBeenCalled();
+    expect(changeState).toHaveBeenCalledWith(
+      'post',
+      'ERROR',
+      expect.stringContaining(reason),
+      posts[0],
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][5]).toBe('fail');
+  });
+
+  it.each([
+    ['is still open', async () => ({ status: { name: 'RUNNING' } })],
+    [
+      'cannot be read',
+      async () => {
+        throw new Error('unavailable');
+      },
+    ],
+  ])('is left alone while its run %s', async (_, describe) => {
+    run = describe;
+    posts = [late(60)];
+    await sweep();
+    expect(start).not.toHaveBeenCalled();
+    expect(changeState).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('never counts the first date of a repeating post as late', async () => {
+    posts = [late(60, { intervalInDays: 7 })];
+    await sweep();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(changeState).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('a repeating post that stops', () => {
+  const repeating = { id: 'post', organizationId: 'org', intervalInDays: 7, integration };
+  const stopped = expect.stringContaining('will not be posted again');
+  const told = () =>
+    expect(notify.mock.calls.map((p) => p[2])).toEqual([stopped]);
+
+  it.each([
+    ['no clear answer or a refusal', { cause: { type: 'bad_body' } }],
+    ['a login that ended', { cause: { type: 'refresh_token' } }],
+    ['a run that timed out', { cause: { timeoutType: 'START_TO_CLOSE' } }],
+    ['no attempts left', 'Could not publish after several attempts'],
+  ])('is reported after %s', async (_, err) => {
+    await activity.changeState('post', 'ERROR', err, [repeating]);
+    told();
+  });
+
+  it.each([
+    ['an error that is tried again', { cause: { type: 'Error' } }, 'ERROR'],
+    ['a second start', 'Already posted', 'ERROR'],
+    ['a success', undefined, 'PUBLISHED'],
+  ])('is not reported after %s', async (_, err, state) => {
+    await activity.changeState('post', state, err, [repeating]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is not reported for a post that does not repeat', async () => {
+    await activity.changeState('post', 'ERROR', 'Channel disabled', [
+      { ...repeating, intervalInDays: null },
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps the error when the notice fails', async () => {
+    notify.mockRejectedValue(new Error('mail'));
+    await activity.changeState('post', 'ERROR', 'Channel disabled', [repeating]);
+    expect(changeState).toHaveBeenCalledTimes(1);
+  });
+
+  describe('because its platform cannot renew the access', () => {
+    const renew = () =>
+      expect(
+        activity.refreshTokenWithCause(integration, ''),
+      ).rejects.toBeInstanceOf(RefreshLater);
+    beforeEach(() => {
+      info.workflowExecution.workflowId = 'post_post_k3J9sPq2Xa';
+      current = { ...repeating, state: 'PUBLISHED' };
+    });
+
+    it('is reported at the last attempt only, and once', async () => {
+      info.attempt = 1;
+      await renew();
+      expect(notify).not.toHaveBeenCalled();
+      info.attempt = 3;
+      await renew();
+      await activity.changeState(
+        'post',
+        'ERROR',
+        { cause: { type: 'RefreshLater' } },
+        [repeating],
+      );
+      told();
+    });
+
+    it.each([
+      ['its first run, which the sweep starts again', { state: 'QUEUE' }],
+      ['a post that does not repeat', { intervalInDays: null }],
+    ])('is not reported for %s', async (_, more) => {
+      current = { ...current, ...more };
+      await renew();
+      expect(notify).not.toHaveBeenCalled();
+    });
+  });
+});

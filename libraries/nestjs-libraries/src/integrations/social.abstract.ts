@@ -153,12 +153,12 @@ export class BadBody extends ApplicationFailure {
 // may be live. A BadBody, so every workflow version stops instead of sending
 // the post again.
 export class Unconfirmed extends BadBody {
-  constructor(identifier: string, json: string, body: BodyInit) {
+  constructor(identifier: string, json: string, body: BodyInit, hint = '') {
     super(
       identifier,
       json,
       body,
-      'The platform did not confirm this post, it may already be published. Please check the account before posting again to avoid duplicates'
+      `The platform did not confirm this post, it may already be published. Please check the account before posting again to avoid duplicates${hint}`
     );
   }
 }
