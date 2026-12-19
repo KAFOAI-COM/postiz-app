@@ -9,6 +9,7 @@ const need = (ok, what) => { if (!ok) { console.log('WRONG', what); process.exit
     return { status: d.status.name, attempt: (d.raw.pendingActivities || [])[0]?.attempt || 0, done: n('activityTaskCompletedEventAttributes'), failed: n('activityTaskFailedEventAttributes') + n('activityTaskTimedOutEventAttributes'), timers: n('timerStartedEventAttributes'), markers: n('markerRecordedEventAttributes') }; };
   if (cmd === 'date') { const x = await find(); await p.post.update({ where: { id: x.id }, data: { publishDate: new Date(Date.now() - rest[0] * 3600000) } }); console.log(name, 'is now', rest[0], 'hours late'); }
   if (cmd === 'drop') { await t.getHandle('post_' + (await find()).id).terminate('test'); console.log(name, 'has no run'); }
+  if (cmd === 'status') { const x = await find(); const { apiKey } = await p.organization.findFirstOrThrow(); const r = await fetch('http://localhost:5000/api/public/v1/posts/' + x.id + '/status', { method: 'PUT', headers: { authorization: apiKey, 'content-type': 'application/json' }, body: JSON.stringify({ status: rest[0] }) }); console.log(name, rest[0], r.status); need(r.ok, 'the API set its status'); }
   if (cmd === 'search') { // what the backend does when it starts
     await t.getHandle(id).terminate('test').catch(() => undefined);
     await t.start('missingPostWorkflow', { workflowId: id, taskQueue: 'main' });
