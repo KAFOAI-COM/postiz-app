@@ -13,7 +13,10 @@ import { Integration, Post, State } from '@prisma/client';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { AuthTokenDetails } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
-import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
+import {
+  RefreshIntegrationService,
+  RefreshLater,
+} from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
@@ -696,6 +699,12 @@ export class PostActivity {
 
       return refresh;
     } catch (err) {
+      // the activity is retried, and after its last attempt the run fails with
+      // the post still in QUEUE: the missing-posts sweep starts it again
+      if (err instanceof RefreshLater) {
+        throw err;
+      }
+
       await this._refreshIntegrationService.setBetweenSteps(
         integration,
         (err as Error)?.message || ''
@@ -741,6 +750,12 @@ export class PostActivity {
 
       return refresh;
     } catch (err) {
+      // the activity is retried, and after its last attempt the run fails with
+      // the post still in QUEUE: the missing-posts sweep starts it again
+      if (err instanceof RefreshLater) {
+        throw err;
+      }
+
       await this._refreshIntegrationService.setBetweenSteps(
         integration,
         cause || (err as Error)?.message || ''

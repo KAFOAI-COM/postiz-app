@@ -236,11 +236,16 @@ export class IntegrationRepository {
 
   // `read` is the channel as it was when the page was picked: the page lookup
   // runs in between, and a channel that became another one meanwhile (another
-  // provider, another id) must not get the picked page and its token
+  // provider, another id) must not get the picked page and its token. The same
+  // goes for a login that was repeated meanwhile, as another account: the page
+  // would be saved with the refresh token of the newer login.
   async updateIntegration(
     id: string,
     params: Partial<Integration>,
-    read: Pick<Integration, 'providerIdentifier' | 'internalId'>
+    read: Pick<
+      Integration,
+      'providerIdentifier' | 'internalId' | 'tokenExpiration'
+    >
   ) {
     if (
       params.picture &&
@@ -261,6 +266,7 @@ export class IntegrationRepository {
       id,
       providerIdentifier: read.providerIdentifier,
       internalId: read.internalId,
+      tokenExpiration: read.tokenExpiration,
     };
 
     const picked = await this._integration.model.integration.findFirst({
