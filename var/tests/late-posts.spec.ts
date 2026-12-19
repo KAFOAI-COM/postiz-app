@@ -146,7 +146,7 @@ afterEach(() => jest.restoreAllMocks());
 
 describe('a post that waits for its platform', () => {
   it('is started again every hour, without a notice at first', async () => {
-    posts = [late(1), late(2.9)];
+    posts = [late(1), late(2.9, { id: 'second' })];
     await sweep();
     expect(start).toHaveBeenCalledTimes(2);
     expect(notify).not.toHaveBeenCalled();
