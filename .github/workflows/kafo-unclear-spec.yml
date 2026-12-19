@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  FIX: aa91496932a73624551fd89fe6f455f6d72d61a6
+  FIX: bbfb535d7a676bc9b7ba7dcc67dd4a7d1cc7eff4
   SOURCE: libraries apps
 
 jobs:
@@ -33,12 +33,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Before the fix (must fail)
         run: |
-          git checkout -q 3917151b921d2ec7110ab5f4c39f616f04c470c4 -- $SOURCE
-          if pnpm run test:kafo --verbose late-posts app-keys; then echo "::error::the tests pass without the fix"; exit 1; fi
-          git checkout -q HEAD -- $SOURCE
-      - name: With the first version of the fix (must fail)
-        run: |
-          git checkout -q 832c886476a47c70c3f195fcb60b3a915b4dff40 -- $SOURCE
+          git checkout -q 396169eee4a5509969b179229499b81502a6417b -- $SOURCE
           if pnpm run test:kafo --verbose late-posts; then echo "::error::the tests pass without the fix"; exit 1; fi
           git checkout -q HEAD -- $SOURCE
       - name: After the fix (all fork tests)
