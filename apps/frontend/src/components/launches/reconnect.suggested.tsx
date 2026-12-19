@@ -6,6 +6,7 @@ import ImageWithFallback from '@gitroom/react/helpers/image.with.fallback';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Button } from '@gitroom/react/form/button';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
+import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 
 export type ReconnectPage = 'calendar' | 'analytics' | 'automations';
@@ -50,6 +51,8 @@ export const suggestedFeatures = (
 export const useReconnect = () => {
   const fetch = useFetch();
   const router = useRouter();
+  const toaster = useToaster();
+  const t = useT();
 
   return useCallback(
     (channel: ReconnectChannel) => async () => {
@@ -61,7 +64,7 @@ export const useReconnect = () => {
       if (!channel.internalId) {
         return;
       }
-      const { url } = await (
+      const { url, msg } = await (
         await fetch(
           `/integrations/social/${encodeURIComponent(
             channel.identifier
@@ -70,9 +73,18 @@ export const useReconnect = () => {
       )
         .json()
         .catch(() => ({}));
-      if (url) {
-        window.location.href = url;
+      if (!url) {
+        toaster.show(
+          msg ||
+            t(
+              'could_not_connect_to_platform',
+              'Could not connect to the platform'
+            ),
+          'warning'
+        );
+        return;
       }
+      window.location.href = url;
     },
     []
   );

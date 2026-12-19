@@ -1,8 +1,11 @@
 import 'reflect-metadata';
 
-import { Injectable } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { XProvider } from '@gitroom/nestjs-libraries/integrations/social/x.provider';
-import { SocialProvider } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  ClientInformation,
+  SocialProvider,
+} from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { LinkedinProvider } from '@gitroom/nestjs-libraries/integrations/social/linkedin.provider';
 import { RedditProvider } from '@gitroom/nestjs-libraries/integrations/social/reddit.provider';
 import { DevToProvider } from '@gitroom/nestjs-libraries/integrations/social/dev.to.provider';
@@ -91,6 +94,23 @@ export class IntegrationManager {
       .split(',')
       .map((p) => p.trim())
       .includes(identifier);
+  }
+
+  // Every connect starts here. A provider whose app keys are not set on this
+  // server builds a sign-in address without a client id: say so instead of
+  // sending the person to an error page of the platform.
+  async generateAuthUrl(
+    provider: SocialProvider,
+    clientInformation?: ClientInformation
+  ) {
+    const auth = await provider.generateAuthUrl(clientInformation);
+    if (/[?&]client_(id|key)=(undefined)?(&|$)/.test(auth.url)) {
+      throw new HttpException(
+        `${provider.name.replace(/\s+/g, ' ')} is not set up on this server`,
+        HttpStatus.BAD_REQUEST
+      );
+    }
+    return auth;
   }
 
   // Note: a target provider that implements `reConnect` is not supported - the
