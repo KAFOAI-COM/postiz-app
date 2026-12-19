@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpException,
   Param,
   Post,
   Put,
@@ -293,7 +294,10 @@ export class IntegrationsController {
         : undefined;
 
       const { codeVerifier, state, url } =
-        await integrationProvider.generateAuthUrl(getExternalUrl);
+        await this._integrationManager.generateAuthUrl(
+          integrationProvider,
+          getExternalUrl
+        );
 
       if (refresh) {
         await ioRedis.set(`refresh:${state}`, refresh, 'EX', 3600);
@@ -330,7 +334,10 @@ export class IntegrationsController {
 
       return { url };
     } catch (err) {
-      return { err: true };
+      return {
+        err: true,
+        ...(err instanceof HttpException ? { msg: err.message } : {}),
+      };
     }
   }
 

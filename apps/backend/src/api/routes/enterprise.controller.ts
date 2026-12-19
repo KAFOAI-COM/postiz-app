@@ -100,7 +100,7 @@ export class EnterpriseController {
       );
 
       const { codeVerifier, state, url } =
-        await integrationProvider.generateAuthUrl();
+        await this._integrationManager.generateAuthUrl(integrationProvider);
 
       if (load.refreshId) {
         await ioRedis.set(`refresh:${state}`, load.refreshId, 'EX', 3600);
