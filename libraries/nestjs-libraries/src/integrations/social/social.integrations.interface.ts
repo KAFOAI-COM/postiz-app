@@ -228,6 +228,10 @@ export interface SocialProvider
   // or those calls don't use it
   noRefreshBeforeCall?: boolean;
   refreshErrorMessage?(err: any): string | undefined;
+  // True when a failed token renewal says nothing about the channel (quota,
+  // rate limit, 5xx, timeout): the channel is left alone and the renewal is
+  // tried again later. Without it every failed renewal flags the channel.
+  temporaryRefreshError?(err: any): boolean;
   dto?: any;
   maxLength: (additionalSettings?: any, settings?: any) => number;
   checkValidity(

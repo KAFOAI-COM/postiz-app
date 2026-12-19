@@ -14,6 +14,7 @@ import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/provide
 import {
   BadBody,
   NotEnoughScopes,
+  OtherAccountError,
   PublishedWithError,
   RefreshToken,
   SocialAbstract,
@@ -78,7 +79,6 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     'https://www.googleapis.com/auth/youtube.force-ssl',
     'https://www.googleapis.com/auth/youtube.readonly',
     'https://www.googleapis.com/auth/youtube.upload',
-    'https://www.googleapis.com/auth/youtubepartner',
     'https://www.googleapis.com/auth/yt-analytics.readonly',
   ];
 
@@ -291,6 +291,23 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     return undefined;
   }
 
+  // All the channels share the quota of one Google project, so only an answer
+  // about this login may stop its channel: it was revoked, or it has no usable
+  // channel. A 401 for the app's own credentials (invalid_client) is not one.
+  temporaryRefreshError(err: any): boolean {
+    if (err instanceof OtherAccountError) {
+      return false;
+    }
+
+    const body = JSON.stringify(err?.response?.data || {});
+    return !(
+      body.includes('invalid_grant') ||
+      body.includes('youtubeSignupRequired') ||
+      body.includes('authenticatedUserAccountSuspended') ||
+      (err?.response?.status === 401 && !body.includes('invalid_client'))
+    );
+  }
+
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
     const { client, oauth2 } = clientAndYoutube();
     client.setCredentials({ refresh_token });
@@ -416,13 +433,16 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     try {
       const response = await youtubeClient.channels.list({
         part: ['snippet', 'contentDetails', 'statistics'],
-        id: [data.id],
+        // an id lookup returns any public channel, also one this login can't post to
+        mine: true,
       });
 
-      const channel = response.data.items?.[0];
+      const channel = (response.data.items || []).find((p) => p.id === data.id);
 
       if (!channel) {
-        throw new Error('Channel not found');
+        throw new OtherAccountError(
+          'You are signed in as another channel, please connect again'
+        );
       }
 
       return {
@@ -454,7 +474,9 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     });
 
     if (!(data.items || []).some((p) => p.id === requiredId)) {
-      throw new Error('Channel not found');
+      throw new OtherAccountError(
+        'You are signed in as another channel, please connect again'
+      );
     }
 
     const information = await this.fetchPageInformation(accessToken, {
