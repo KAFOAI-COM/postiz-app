@@ -267,6 +267,8 @@ describe('a repeating post that stops', () => {
 
 describe('the stored posts', () => {
   const findMany = jest.fn();
+  // the sources above already loaded their own stand-in for dayjs
+  jest.resetModules();
   const { PostsRepository } = loadSource(
     'libraries/nestjs-libraries/src/database/prisma/posts/posts.repository.ts',
     {
