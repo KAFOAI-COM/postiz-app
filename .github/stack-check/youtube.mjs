@@ -24,7 +24,7 @@ console.log('\n== 5. Google sign-in and registration stay closed');
   const d = rows(); ok(d.users === 1 && d.orgs === 1, 'still one user and one workspace', [d.users, d.orgs]); }
 
 console.log('\n== 6. Google leaves youtubepartner out');
-{ const r = await start('one.A.nopartner'); const t = await table(); console.log(r.s >= 400 ? 'SHOWN' : 'NOT SHOWN', 'this image refuses the connection |', r.s, r.t, '| channels saved:', t.length); }
+{ const r = await start('one.A.nopartner'); ok(r.s < 300 && r.j?.pages?.[0]?.id === 'UC-A', 'a sign-in without it connects', r.s); }
 
 console.log('\n== 1. Three channels side by side');
 const A = await connect('one.A'), B = await connect('one.B'), C = await connect('two.C'); const ids = { A, B, C }; let t = await table(); ok(right(t, ['A', 'B', 'C']), 'A and B of one account and C of another', t);
@@ -53,6 +53,19 @@ for (const [c, title, o, id] of made) { const v = g.videos.filter((x) => x.title
   ok(v.length === 1 && v[0].channel === c && v[0].privacy === 'private' && v[0].kids === (o.kids === 'yes') && v[0].sha === want && !!v[0].thumbnail === !!o.thumb && p?.state === 'PUBLISHED' && p.releaseURL.endsWith(v[0].id), `"${title}" on ${c}: one private video, right channel, same file`, { videos: v.length, channel: v[0]?.channel, privacy: v[0]?.privacy, kids: v[0]?.kids, bytes: v[0]?.bytes, sameFile: v[0]?.sha === want, thumbnail: v[0]?.thumbnail, post: p?.state, error: p?.error || undefined, sessions: s.map((x) => x.log.join(', ')) }); }
 ok(g.videos.length === jobs.length, 'videos in total', g.videos.length); t = await table(); ok(right(t, ['A', 'B', 'C']), 'channels unchanged by the uploads', t);
 
+console.log('\n== 3b. The quota of the Google project runs out');
+const runs = (post, sweep) => execFileSync('docker', ['compose', 'exec', '-T', '-e', 'POST=' + post, ...(sweep ? ['-e', 'SWEEP=1'] : []), 'postiz', 'node', '-e', readFileSync('.github/stack-check/sweep.js', 'utf8')]).toString().split('RUNS')[1].split('END')[0];
+const flagged = async () => (await table()).filter((x) => x.refreshNeeded || x.unfinished || x.disabled);
+const outage = async () => { await google('/expire'); rows(true); await google('/quota?on=1'); };
+const until = async (post, seconds) => { let p; for (let i = 0; i < seconds / 5; i++) { p = rows().posts.find((x) => x.id === post); if (p.state !== 'QUEUE') break; await wait(5); } return p; };
+const once = async (title, c) => { const v = (await google()).videos.filter((x) => x.title === title); return v.length === 1 && v[0].channel === c; };
+{ await outage(); const a = []; for (const c of 'ABC') a.push((await raw('GET', `/public/v1/analytics/${ids[c]}?date=90`))); ok(a.every((x) => x.s === 503 && /YouTube could not renew/.test(x.t)) && !(await flagged()).length, 'analytics of all three answer "try again later" and no channel is stopped', a.map((x) => x.s + ' ' + x.t));
+  const p = await send('A', 'short outage'); await wait(30); const held = rows().posts.find((x) => x.id === p); ok(held.state === 'QUEUE' && !(await google()).sessions.some((x) => x.title === 'short outage') && !(await flagged()).length, 'short outage: the post waits, nothing is sent, no channel is stopped', held);
+  await google('/quota?on=0'); const done = await until(p, 240); ok(done.state === 'PUBLISHED' && await once('short outage', 'A'), 'short outage: published once after the quota is back', done); }
+{ await outage(); const p = await send('B', 'long outage'); let w; for (let i = 0; i < 48; i++) { await wait(10); w = runs(p); if (!w.includes('RUNNING')) break; } const held = rows().posts.find((x) => x.id === p); ok(held.state === 'QUEUE' && /^FAILED$/.test(w) && !(await google()).sessions.some((x) => x.title === 'long outage') && !(await flagged()).length, 'long outage: every attempt used up, the post is still queued, no channel is stopped', [held, w]);
+  await google('/quota?on=0'); runs(p, true); const done = await until(p, 180); await wait(20); ok(done.state === 'PUBLISHED' && await once('long outage', 'B'), 'long outage: the hourly sweep publishes it once', [done, runs(p)]); }
+{ await google('/expire'); rows(true); for (const c of 'ABC') await raw('GET', `/public/v1/analytics/${ids[c]}?date=90`); t = await table(); ok(right(t, ['A', 'B', 'C']), 'all three renewed afterwards, each with its own id, name and token', t); }
+
 console.log('\n== 4. Public API and MCP');
 const mcp = async (name, args) => { const r = await fetch(`${base}/mcp/${key}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }); const x = await r.text(); const j = JSON.parse(x.trimStart().startsWith('{') ? x : x.split('\n').filter((l) => l.startsWith('data:')).pop().slice(5)); return j.result?.structuredContent ?? j; };
 const list = await (await fetch(base + '/public/v1/integrations', { headers: { authorization: key } })).json(); ok(list.length === 3 && [...'ABC'].every((c) => list.some((x) => x.id === ids[c] && x.name === 'Channel ' + c)), 'API lists each with its own id', list.map((x) => [x.id.slice(-5), x.name]));
@@ -61,9 +74,9 @@ for (const c of 'ABC') { const id = await send(c, 'API draft ' + c, { type: 'dra
   const m = await mcp('integrationSchedulePostTool', { socialPost: [{ integrationId: ids[c], isPremium: false, date: '2027-12-31T12:00:00', shortLink: false, type: 'draft', postsAndComments: [{ content: `<p>MCP draft ${c}</p>`, attachments: [video] }], settings: [{ key: 'title', value: 'MCP draft ' + c }, { key: 'type', value: 'private' }, { key: 'selfDeclaredMadeForKids', value: 'no' }] }] });
   const mid = m.output?.[0]?.postId; const ps = rows().posts; const x = ps.find((p) => p.id === id), y = ps.find((p) => p.id === mid); ok(x?.state === 'DRAFT' && x.integrationId === ids[c] && y?.state === 'DRAFT' && y.integrationId === ids[c], `draft for ${c} by API and by MCP`, mid ? [x?.state, y?.state] : m); }
 
-console.log('\n== Suspected bug: two unfinished connects of one account');
-{ const one = await start('three.D'); const two = await start('three.E'); console.log('both unfinished connects share one row:', one.j?.id === two.j?.id); const s = await pick(one.j.id, 'D'); t = await table(); const bad = t.find((x) => x.id === 'UC-D');
-  console.log(bad && bad.tokenOf !== 'D' ? 'BUG SHOWN' : 'NOT SHOWN', 'picked D in the first window, saved as', JSON.stringify(bad), '| answer', s.s, s.t);
-  if (bad) { ids.D = rows().channels.find((c) => c.internalId === 'UC-D' && !c.deletedAt).id; await send('D', 'meant for D'); await wait(60); const v = (await google()).videos.filter((x) => x.title === 'meant for D'); console.log('a video posted to "Channel D" arrived on channel', v.map((x) => x.channel).join() || 'none'); }
-  ok(right((await table()).filter((x) => /^UC-[ABC]$/.test(x.id)), ['A', 'B', 'C']), 'A, B and C untouched by it'); }
+console.log('\n== 7. Two unfinished connects of one account');
+{ const one = await start('three.D'); const two = await start('three.E'); ok(one.j?.id === two.j?.id, 'both share one row'); const n = rows().channels.length; const s = await pick(one.j.id, 'D');
+  ok(s.s === 400 && s.j?.message === 'You are signed in as another channel, please connect again' && !(await table()).some((x) => x.id === 'UC-D') && rows().channels.length === n, 'D picked with the sign-in of E is refused with a clear message', s.s + ' ' + s.t);
+  const e = await pick(two.j.id, 'E'); ids.E = rows().channels.find((c) => c.internalId === 'UC-E')?.id; ids.D = await connect('three.D'); t = await table(); ok(e.s < 300 && right(t, ['A', 'B', 'C', 'D', 'E']), 'E can still be finished and D connected after it', t);
+  const d = await send('D', 'meant for D'), f = await send('E', 'meant for E'); await until(d, 120); await until(f, 120); ok(await once('meant for D', 'D') && await once('meant for E', 'E'), 'a video for D arrives on D and one for E on E'); }
 console.log(`\nRESULT ${failed ? failed + ' failed' : 'every check passed'}`); process.exit(failed ? 1 : 0);

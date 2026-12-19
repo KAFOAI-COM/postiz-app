@@ -4,7 +4,7 @@
 // channels.list by id answers for any channel. Faults are chosen by a word in the video title.
 const https = require('https'); const http = require('http'); const fs = require('fs'); const crypto = require('crypto');
 const ALL = ['userinfo.profile', 'userinfo.email', 'youtube', 'youtube.force-ssl', 'youtube.readonly', 'youtube.upload', 'youtubepartner', 'yt-analytics.readonly'].map((x) => 'https://www.googleapis.com/auth/' + x);
-const access = {}, renew = {}, sessions = {}, videos = [], calls = []; let n = 0;
+const access = {}, renew = {}, sessions = {}, videos = [], calls = []; let n = 0, quota = false;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const issue = (who) => { const t = 'at-' + who.channel + '-' + ++n; access[t] = { ...who, valid: true }; return t; };
 const read = (q) => new Promise((ok) => { const b = []; q.on('data', (d) => b.push(d)); q.on('end', () => ok(Buffer.concat(b))); q.on('error', () => ok(Buffer.concat(b))); });
@@ -55,6 +55,7 @@ const handler = async (q, s) => {
   if (p === '/tokeninfo') { await read(q); return json(200, { scope: me.scope, expires_in: 3599, aud: 'fake' }); }
   if (p === '/oauth2/v2/userinfo') return json(200, { id: 'google-' + me.user, name: 'Person ' + me.user, email: me.user + '@example.com', picture: 'https://www.googleapis.com/pic/' + me.user + '.png' });
   if (p === '/youtube/v3/channels') {
+    if (quota) { calls.push('channels refused, quota'); return json(403, { error: { code: 403, message: 'The request cannot be completed because you have exceeded your quota.', errors: [{ domain: 'youtube.quota', reason: 'quotaExceeded' }] } }); }
     const mine = u.searchParams.get('mine') === 'true'; const ids = mine ? [me.channel] : u.searchParams.getAll('id').map((i) => i.replace('UC-', ''));
     calls.push('channels ' + (mine ? 'mine ' : 'id ') + ids + ' as ' + me.channel);
     return json(200, { items: ids.map((c) => ({ id: 'UC-' + c, snippet: { title: 'Channel ' + c, customUrl: '@channel-' + c.toLowerCase(), thumbnails: { default: { url: 'https://www.googleapis.com/pic/' + c + '.png' } } }, statistics: { subscriberCount: '1' }, contentDetails: {} })) });
@@ -75,6 +76,7 @@ https.createServer({ key: fs.readFileSync('/tls/key.pem'), cert: fs.readFileSync
 http.createServer((q, s) => {
   const u = new URL(q.url, 'http://x'); const c = u.searchParams.get('channel');
   if (u.pathname === '/expire') Object.values(access).forEach((a) => { if (!c || a.channel === c) a.valid = false; });
+  if (u.pathname === '/quota') quota = u.searchParams.get('on') === '1';
   if (u.pathname === '/revoke') Object.values(renew).forEach((a) => { if (a.channel === c) a.revoked = true; });
   s.end(JSON.stringify({ access, renew, videos, calls, sessions: Object.entries(sessions).map(([id, x]) => ({ id, channel: x.channel, title: x.title, video: x.id, log: x.log })) }));
 }).listen(8080);
