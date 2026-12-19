@@ -1,7 +1,7 @@
 // Focused fork tests (KAFOAI-COM/postiz-app): connect-link return-address
-// allowlist, channel types without app keys, DRAFT / multi-channel
-// regressions, the TikTok creatorInfo public tool and the MCP output shapes
-// Postiz Cloud's relay requires. Run with `pnpm run test:kafo`. Sources are loaded with their imports stubbed
+// allowlist, DRAFT / multi-channel regressions, the TikTok creatorInfo
+// public tool and the MCP output shapes Postiz Cloud's relay requires. Run with
+// `pnpm run test:kafo`. Sources are loaded with their imports stubbed
 // (var/tests/controller-mocks.ts), so no database, Redis or Temporal is used.
 module.exports = {
   rootDir: '../..',
