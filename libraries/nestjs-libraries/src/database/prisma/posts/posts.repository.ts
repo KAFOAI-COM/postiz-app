@@ -105,6 +105,8 @@ export class PostsRepository {
           },
         },
         publishDate: true,
+        publishedAt: true,
+        createdAt: true,
         intervalInDays: true,
       },
     });
