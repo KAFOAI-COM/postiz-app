@@ -81,7 +81,12 @@ export class FarcasterProvider
   }
 
   hasAppKeys() {
-    return !!process.env.NEYNAR_CLIENT_ID;
+    return (
+      !!process.env.NEYNAR_CLIENT_ID &&
+      !!process.env.NEYNAR_SECRET_KEY &&
+      !!process.env.NEYNAR_APP_FID &&
+      !!process.env.NEYNAR_APP_MNEMONIC
+    );
   }
 
   async generateAuthUrl() {

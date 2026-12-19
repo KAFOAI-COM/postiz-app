@@ -27,6 +27,7 @@ import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/in
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { Context } from '@temporalio/activity';
+import { groupBy, uniq } from 'lodash';
 import { TypedSearchAttributes } from '@temporalio/common';
 import {
   organizationId,
@@ -108,6 +109,13 @@ function reanchorInterval(post: any) {
 // after a few hours, and give up after two days (LATE_POST_HOURS).
 const HOUR_MS = 60 * 60 * 1000;
 const LATE_NOTICE_MS = 3 * HOUR_MS;
+// A run that is still open after this is stuck. Well before MISSING_POSTS_DAYS,
+// when the sweep stops looking at the post.
+const STUCK_POST_HOURS = 60;
+
+// missingPostWorkflow gives the search this many attempts of 10 minutes
+const SEARCH_ATTEMPTS = 3;
+const SEARCH_TIMEOUT_MS = 8 * 60 * 1000;
 
 type LatePost = Awaited<
   ReturnType<PostsService['searchForMissingThreeHoursPosts']>
@@ -139,59 +147,129 @@ export class PostActivity {
     return this._integrationService.getIntegrationById(orgId, id);
   }
 
+  // missingPostWorkflow ends for good when this fails SEARCH_ATTEMPTS times, and
+  // nothing starts it again before the backend restarts. So the last attempt
+  // never fails, and every attempt ends before the activity times out: a Redis
+  // command waits for as long as Redis is down.
   @ActivityMethod()
   async searchForMissingThreeHoursPosts() {
-    const list = await this._postService.searchForMissingThreeHoursPosts();
-    for (const post of list) {
-      // the list can be long, the post may have been published since it was loaded
-      const current = await this._postService.getPostState(post.id);
-      if (current?.state !== 'QUEUE') {
-        continue;
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.startMissingPosts(Date.now() + SEARCH_TIMEOUT_MS),
+        new Promise((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('The search took too long')),
+            SEARCH_TIMEOUT_MS
+          );
+        }),
+      ]);
+    } catch (err) {
+      if (Context.current().info.attempt < SEARCH_ATTEMPTS) {
+        throw err;
+      }
+      console.error('Could not search for all the missing posts:', err);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private async startMissingPosts(until: number) {
+    const posts = await this._postService.searchForMissingThreeHoursPosts();
+    let problem: unknown;
+
+    for (const list of Object.values(
+      groupBy(posts, ({ integration }) => integration.id)
+    )) {
+      const errors: string[] = [];
+      for (const post of list) {
+        // this attempt was given up, the next one starts over
+        if (Date.now() >= until) {
+          break;
+        }
+
+        // one post must not keep the sweep from the others
+        try {
+          const error = await this.startMissingPost(post, until);
+          if (error) {
+            errors.push(error);
+          }
+        } catch (err) {
+          console.error(`Could not start the missing post ${post.id}:`, err);
+          problem = err;
+        }
       }
 
-      // the date of a repeating post is the one of its first run and says
-      // nothing about how late it is, see reanchorInterval
-      const late = post.intervalInDays
-        ? 0
-        : Date.now() - new Date(post.publishDate).getTime();
-
-      if (late >= LATE_POST_HOURS * HOUR_MS) {
-        await this.failLatePost(post);
-        continue;
+      if (errors.length) {
+        await this.informFailedPosts(list[0], errors);
       }
+    }
 
-      await this._temporalService.client
-        .getRawClient()
-        .workflow.signalWithStart('postWorkflowV113', {
-          workflowId: `post_${post.id}`,
-          taskQueue: 'main',
-          signal: 'poke',
-          workflowIdConflictPolicy: 'USE_EXISTING',
-          signalArgs: [],
-          args: [
-            {
-              taskQueue: post.integration.providerIdentifier
-                .split('-')[0]
-                .toLowerCase(),
-              postId: post.id,
-              organizationId: post.organizationId,
-            },
-          ],
-          typedSearchAttributes: new TypedSearchAttributes([
-            {
-              key: postIdSearchParam,
-              value: post.id,
-            },
-            {
-              key: organizationId,
-              value: post.organizationId,
-            },
-          ]),
-        });
+    if (problem) {
+      throw problem;
+    }
+  }
 
-      if (late >= LATE_NOTICE_MS) {
-        await this.informLatePost(post);
-      }
+  // Returns the error of a post that was given up
+  private async startMissingPost(post: LatePost, until: number) {
+    // the date of a repeating post is the one of its first run and says
+    // nothing about how late it is, see reanchorInterval
+    const late = post.intervalInDays
+      ? 0
+      : Date.now() - new Date(post.publishDate).getTime();
+    const giveUp = late >= LATE_POST_HOURS * HOUR_MS;
+
+    // read before the state: it waits for as long as Redis is down, and the next
+    // attempts may have given up the post since
+    const reason = giveUp
+      ? await this._postService.getWaitingReason(post.integration.id)
+      : null;
+
+    // the list can be long, the post may have been published since it was loaded
+    const current = await this._postService.getPostState(post.id);
+    if (current?.state !== 'QUEUE' || Date.now() >= until) {
+      return;
+    }
+
+    if (giveUp) {
+      return this.failLatePost(post, late, reason);
+    }
+
+    await this._temporalService.client
+      .getRawClient()
+      .workflow.signalWithStart('postWorkflowV113', {
+        workflowId: `post_${post.id}`,
+        taskQueue: 'main',
+        signal: 'poke',
+        workflowIdConflictPolicy: 'USE_EXISTING',
+        signalArgs: [],
+        args: [
+          {
+            taskQueue: post.integration.providerIdentifier
+              .split('-')[0]
+              .toLowerCase(),
+            postId: post.id,
+            organizationId: post.organizationId,
+          },
+        ],
+        typedSearchAttributes: new TypedSearchAttributes([
+          {
+            key: postIdSearchParam,
+            value: post.id,
+          },
+          {
+            key: organizationId,
+            value: post.organizationId,
+          },
+        ]),
+      });
+
+    if (late >= LATE_NOTICE_MS) {
+      await this.informLatePost(post);
+    }
+
+    if (post.intervalInDays) {
+      await this.informSkippedRepeat(post);
     }
   }
 
@@ -222,38 +300,114 @@ export class PostActivity {
     }
   }
 
-  private async failLatePost(post: LatePost) {
-    // an open run can still publish the post, look again in the next hour
-    try {
-      const { status } = await this._temporalService.client
-        .getRawClient()
-        .workflow.getHandle(`post_${post.id}`)
-        .describe();
-      if (status.name === 'RUNNING') {
-        return;
-      }
-    } catch (err) {
-      if ((err as Error)?.name !== 'WorkflowNotFoundError') {
-        return;
-      }
+  // The first run of a repeating post that could not publish within
+  // REANCHOR_GRACE_MS waits for its next date, see reanchorInterval
+  private async informSkippedRepeat(post: LatePost) {
+    const first = new Date(post.publishDate).getTime();
+    if (
+      // an older date means that it was moved to a new first date
+      new Date(post.publishedAt || 0).getTime() >= first ||
+      // made with a date in the past: it never had to go out on that date
+      new Date(post.createdAt).getTime() > first ||
+      Date.now() - first < LATE_NOTICE_MS
+    ) {
+      return;
     }
 
     const { id, name, providerIdentifier } = post.integration;
-    const reason = await this._postService.getWaitingReason(id);
+    try {
+      // a run from before that moment does not wait for the next date, it still
+      // publishes the first one
+      const { startTime } = await this._temporalService.client
+        .getRawClient()
+        .workflow.getHandle(`post_${post.id}`)
+        .describe();
+      if (
+        startTime.getTime() <= first + REANCHOR_GRACE_MS ||
+        !(await this._postService.firstNotice(
+          `skipped:${post.id}:${first}`,
+          MISSING_POSTS_DAYS * 24 * 60 * 60
+        ))
+      ) {
+        return;
+      }
+
+      const reason = await this._postService.getWaitingReason(id);
+      const next = reanchorInterval({ ...post, state: 'QUEUE' }).publishDate;
+      await this._notificationService.inAppNotification(
+        post.organizationId,
+        `Your repeating post to ${providerIdentifier} for ${name} missed its first date`,
+        `Your repeating post to ${providerIdentifier} for ${name} could not be published on its first date${
+          reason ? `: ${reason}` : ''
+        }. It will be posted on its next date, ${next.toUTCString()}.`,
+        true,
+        false,
+        'info'
+      );
+    } catch (err) {
+      console.error(`Could not inform about the skipped post ${post.id}:`, err);
+    }
+  }
+
+  private async failLatePost(
+    post: LatePost,
+    late: number,
+    waiting: string | null
+  ) {
+    const run = this._temporalService.client
+      .getRawClient()
+      .workflow.getHandle(`post_${post.id}`);
+    let status: string | undefined;
+    try {
+      status = (await run.describe()).status.name;
+    } catch (err) {
+      if ((err as Error)?.name !== 'WorkflowNotFoundError') {
+        throw err;
+      }
+    }
+
+    if (status === 'RUNNING') {
+      // an open run can still publish the post, look again in the next hour
+      if (late < STUCK_POST_HOURS * HOUR_MS) {
+        return;
+      }
+      // it is stuck, and the sweep soon stops looking at the post: end it, so it
+      // does not try again after the user was told that the post failed
+      await run.terminate('The post was given up');
+    }
+
+    // terminated: also by an attempt that could not save the error afterwards
+    const reason = ['RUNNING', 'TERMINATED'].includes(status)
+      ? 'its last try did not finish, it may already be published'
+      : waiting;
     const error = `${LATE_POST_ERROR}${reason ? `: ${reason}` : ''}`;
 
     await this._postService.changeState(post.id, 'ERROR', error, post);
+    return error;
+  }
+
+  // One notice for each channel, however many of its posts were given up
+  private async informFailedPosts(post: LatePost, errors: string[]) {
+    const { id, name, providerIdentifier } = post.integration;
+    const posts = errors.length > 1 ? `${errors.length} posts` : 'your post';
     try {
       await this._notificationService.inAppNotification(
         post.organizationId,
-        `We couldn't post to ${providerIdentifier} for ${name}`,
-        `We couldn't post to ${providerIdentifier} for ${name}. ${error}. Please check the channel and schedule the post again.`,
+        `We couldn't publish ${posts} to ${providerIdentifier} for ${name}`,
+        `We couldn't publish ${posts} to ${providerIdentifier} for ${name}. ${uniq(
+          errors
+        ).join(
+          '. '
+        )}. Please check the channel first, and only schedule again what is not there.`,
         true,
         false,
         'fail'
       );
     } catch (err) {
-      console.error(`Could not inform about the failed post ${post.id}:`, err);
+      console.error(
+        `Could not inform about the failed posts of integration ${id}:`,
+        err
+      );
     }
   }
 

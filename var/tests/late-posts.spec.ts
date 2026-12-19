@@ -16,15 +16,21 @@ const { PostActivity } = loadSource(
     '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository': limits,
     '@temporalio/activity': { Context: { current: () => ({ info }) } },
     '@temporalio/common': { TypedSearchAttributes: class {} },
+    '@prisma/client': { State: { QUEUE: 'QUEUE' } },
+    lodash: jest.requireActual('lodash'),
   },
 );
 const store = new Map<string, string>();
+let redis: Promise<void> | undefined;
 const { PostsService } = loadSource(
   'libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts',
   {
     '@gitroom/nestjs-libraries/redis/redis.service': {
       ioRedis: {
-        get: async (key: string) => store.get(key),
+        get: async (key: string) => {
+          await redis;
+          return store.get(key);
+        },
         set: async (...[key, value, , , mode]: string[]) => {
           if (mode === 'NX' && store.has(key)) return null;
           store.set(key, value);
@@ -47,6 +53,8 @@ const late = (hours: number, more = {}) => ({
   organizationId: 'org',
   integration,
   publishDate: new Date(Date.now() - hours * hour),
+  createdAt: new Date(Date.now() - (hours + 24) * hour),
+  publishedAt: null,
   intervalInDays: null,
   ...more,
 });
@@ -57,11 +65,13 @@ let current: any;
 const start = jest.fn();
 const notify = jest.fn();
 const changeState = jest.fn();
+const terminate = jest.fn();
+const search = jest.fn();
 const refresh = jest.fn();
 
 const service = Object.create(PostsService.prototype);
 service._postRepository = {
-  searchForMissingThreeHoursPosts: async () => posts,
+  searchForMissingThreeHoursPosts: search,
   getPostState: async () => ({ state: 'QUEUE' }),
   getPostById: async () => current,
   changeState,
@@ -71,7 +81,7 @@ const temporal = {
     getRawClient: () => ({
       workflow: {
         signalWithStart: start,
-        getHandle: () => ({ describe: () => run() }),
+        getHandle: () => ({ describe: () => run(), terminate }),
       },
     }),
   },
@@ -93,8 +103,13 @@ const reason = 'YouTube could not renew the access to this channel right now';
 
 beforeEach(() => {
   jest.clearAllMocks();
+  search.mockImplementation(async () => posts);
+  start.mockResolvedValue(undefined);
+  changeState.mockResolvedValue(undefined);
+  terminate.mockResolvedValue(undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
   store.clear();
+  redis = undefined;
   run = notRunning;
   current = undefined;
   notify.mockResolvedValue(undefined);
@@ -166,19 +181,184 @@ describe('a post that waits for its platform', () => {
     ],
   ])('is left alone while its run %s', async (_, describe) => {
     run = describe;
-    posts = [late(60)];
+    posts = [late(59)];
     await sweep();
     expect(start).not.toHaveBeenCalled();
     expect(changeState).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('is given up when its run never ends, and cannot go out afterwards', async () => {
+    run = async () => ({ status: { name: 'RUNNING' } });
+    posts = [late(61)];
+    await sweep();
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(changeState).toHaveBeenCalledWith(
+      'post',
+      'ERROR',
+      expect.stringContaining('may already be published'),
+      posts[0],
+    );
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that it may be published when only its run was ended before', async () => {
+    store.set('waiting:channel', reason);
+    run = async () => ({ status: { name: 'TERMINATED' } });
+    posts = [late(61)];
+    await sweep();
+    expect(terminate).not.toHaveBeenCalled();
+    expect(changeState.mock.calls[0][2]).toContain('may already be published');
+  });
+
+  it('is not given up while its run cannot be ended', async () => {
+    run = async () => ({ status: { name: 'RUNNING' } });
+    terminate.mockRejectedValue(new Error('unavailable'));
+    posts = [late(61)];
+    await sweep();
+    expect(changeState).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is reported once for each channel when many are given up', async () => {
+    const other = { ...integration, id: 'other', name: 'Other' };
+    posts = [
+      ...Array.from({ length: 20 }, (_, i) => late(48, { id: `p${i}` })),
+      late(48, { id: 'one', integration: other }),
+    ];
+    await sweep();
+    expect(changeState).toHaveBeenCalledTimes(21);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify.mock.calls[0][1]).toContain('20 posts to youtube for Kafo');
+    expect(notify.mock.calls[1][1]).toContain('your post to youtube for Other');
+  });
+
   it('never counts the first date of a repeating post as late', async () => {
-    posts = [late(60, { intervalInDays: 7 })];
+    posts = [late(60, { intervalInDays: 7, publishedAt: new Date() })];
     await sweep();
     expect(start).toHaveBeenCalledTimes(1);
     expect(changeState).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('the first date of a repeating post', () => {
+  const first = (hours: number, more = {}) => [
+    late(hours, { intervalInDays: 7, ...more }),
+  ];
+
+  // the sweep started it after the date, so it waits for the next one
+  beforeEach(() => {
+    run = async () => ({ status: { name: 'RUNNING' }, startTime: new Date() });
+  });
+
+  it('is not reported while a run from before it still publishes', async () => {
+    posts = first(4);
+    run = async () => ({
+      status: { name: 'RUNNING' },
+      startTime: posts[0].createdAt,
+    });
+    await sweep();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is reported when the post went out before and was moved', async () => {
+    posts = first(4, { publishedAt: new Date(Date.now() - 48 * hour) });
+    await sweep();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('is reported once when it was missed, with the next one', async () => {
+    store.set('waiting:channel', reason);
+    posts = first(4);
+    await sweep();
+    await sweep();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][2]).toContain(reason);
+    expect(notify.mock.calls[0][2]).toContain(
+      new Date(posts[0].publishDate.getTime() + 7 * 24 * hour).toUTCString(),
+    );
+  });
+
+  it.each([
+    ['it can still go out', 1.9, {}],
+    ['it went out and the post was edited', 4, { publishedAt: new Date() }],
+    ['it had passed when the post was made', 4, { createdAt: new Date() }],
+  ])('is not reported when %s', async (_, hours, more) => {
+    posts = first(hours, more);
+    await sweep();
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('the hourly search', () => {
+  const broken = async () => {
+    throw new Error('broken');
+  };
+
+  it.each([
+    ['the posts cannot be read', () => search.mockImplementation(broken)],
+    ['a post cannot be started', () => start.mockImplementation(broken)],
+    ['a post cannot be marked', () => changeState.mockImplementation(broken)],
+  ])('is tried again, and never fails for good, when %s', async (_, fail) => {
+    fail();
+    posts = [late(1), late(48, { id: 'old' })];
+    info.attempt = 1;
+    await expect(sweep()).rejects.toThrow('broken');
+    info.attempt = 3;
+    await sweep();
+  });
+
+  it('goes on with the other posts after an error', async () => {
+    changeState.mockImplementationOnce(broken);
+    start.mockImplementationOnce(broken);
+    posts = [
+      late(48, { id: 'a' }),
+      late(1, { id: 'b' }),
+      late(48, { id: 'c' }),
+      late(1, { id: 'd' }),
+    ];
+    await sweep();
+    expect(changeState).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up a post once after Redis was down for several searches', async () => {
+    jest.useFakeTimers();
+    try {
+      let back: () => void;
+      redis = new Promise((resolve) => (back = resolve));
+      posts = [late(48)];
+      for (let i = 0; i < 3; i++) {
+        sweep();
+        await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
+      }
+      back();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(changeState).not.toHaveBeenCalled();
+      await sweep();
+      expect(changeState).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ends before its activity times out when a call never answers', async () => {
+    jest.useFakeTimers();
+    try {
+      search.mockReturnValue(new Promise(() => undefined));
+      const done = jest.fn();
+      sweep().then(done);
+      await jest.advanceTimersByTimeAsync(7 * 60 * 1000);
+      expect(done).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2 * 60 * 1000);
+      expect(done).toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

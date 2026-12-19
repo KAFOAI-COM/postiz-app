@@ -23,7 +23,18 @@ describe.each([
       { X_OAUTH_VERSION: '2', X_CLIENT_ID: 'a' },
     ],
   ],
-  ['farcaster', 'FarcasterProvider', [{ NEYNAR_CLIENT_ID: 'a' }]],
+  [
+    'farcaster',
+    'FarcasterProvider',
+    [
+      {
+        NEYNAR_CLIENT_ID: 'a',
+        NEYNAR_SECRET_KEY: 'b',
+        NEYNAR_APP_FID: '1',
+        NEYNAR_APP_MNEMONIC: 'c',
+      },
+    ],
+  ],
   ['telegram', 'TelegramProvider', [{ TELEGRAM_TOKEN: 'a' }]],
 ] as [string, string, Record<string, string>[]][])('%s', (file, name, keys) => {
   const Provider = loadController(
@@ -46,5 +57,10 @@ describe.each([
   it.each(keys)('has %j', (env) => {
     Object.assign(process.env, env);
     expect(hasAppKeys()).toBe(true);
+    for (const key of Object.keys(env).filter((p) => p !== 'X_OAUTH_VERSION')) {
+      process.env = { NODE_ENV: before.NODE_ENV, ...env };
+      delete process.env[key];
+      expect(hasAppKeys()).toBe(false);
+    }
   });
 });
