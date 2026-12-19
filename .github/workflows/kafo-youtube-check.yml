@@ -1,0 +1,61 @@
+# One-off check on a throwaway stack with the published image and a stand-in Google: several
+# YouTube channels, token refresh and uploads. Runs only on pushes to its own branch.
+# No secrets, no deploy, no real Google calls. Never merged.
+name: Kafo YouTube check
+
+on:
+  push:
+    branches:
+      - orchestrator/postiz-app-4/youtube-check
+
+permissions:
+  contents: read
+
+env:
+  POSTIZ_IMAGE: ghcr.io/kafoai-com/postiz-app@sha256:ce9fdc391103da7104650c0341ce165f88110a832572a4d62496a6cc0f48192a
+  COMPOSE_FILE: .github/stack-check/compose.yaml:.github/stack-check/youtube.yaml
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Make room, test media and a throwaway certificate
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          M="$RUNNER_TEMP/media"; T="$RUNNER_TEMP/tls"; mkdir -p "$M" "$T"
+          ffmpeg -loglevel error -f lavfi -i color=c=blue:s=640x640 -frames:v 1 "$M/a.png"
+          ffmpeg -loglevel error -f lavfi -i testsrc=s=640x640:d=3 -pix_fmt yuv420p "$M/a.mp4"
+          # A valid video with a 20 MB "free" box at its end: larger than two 8 MB chunks.
+          node -e 'const fs=require("fs"),c=require("crypto");const n=20971520,b=c.randomBytes(n);b.writeUInt32BE(n,0);b.write("free",4);fs.writeFileSync(process.argv[2],Buffer.concat([fs.readFileSync(process.argv[1]),b]))' "$M/a.mp4" "$M/big.mp4"
+          ls -l "$M"
+          cd "$T"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout cakey.pem -out ca.pem -subj "/CN=Throwaway CA" 2>/dev/null
+          openssl req -newkey rsa:2048 -nodes -keyout key.pem -out req.pem -subj "/CN=stand-in" 2>/dev/null
+          echo 'subjectAltName=DNS:www.googleapis.com,DNS:oauth2.googleapis.com,DNS:youtube.googleapis.com,DNS:youtubeanalytics.googleapis.com,DNS:accounts.google.com' > ext
+          openssl x509 -req -in req.pem -CA ca.pem -CAkey cakey.pem -CAcreateserial -days 2 -extfile ext -out cert.pem 2>/dev/null
+          chmod a+r ./*.pem
+          { echo "MEDIA_DIR=$M"; echo "TLS_DIR=$T"; echo "STATE_FILE=$RUNNER_TEMP/state.json"; } >> "$GITHUB_ENV"
+      - name: Start the stack
+        run: |
+          docker compose up -d google postiz
+          for i in $(seq 1 96); do
+            if curl -fsS -m 5 http://localhost:5000/api/auth/can-register 2>/dev/null; then echo " ready after $((i * 5))s"; break; fi
+            [ "$i" = 96 ] && { docker compose logs --tail 80 postiz; exit 1; }
+            sleep 5
+          done
+          sleep 20
+          test "$(docker compose exec -T postiz pm2 jlist | jq '[.[] | select(.pm2_env.status == "online")] | length')" = 3
+          node .github/stack-check/check.mjs register
+      - name: YouTube checks
+        run: node .github/stack-check/youtube.mjs
+      - name: Logs
+        if: failure()
+        run: |
+          curl -s http://localhost:8081/ | jq -c '.sessions[], .videos[], .calls' | tail -60
+          docker compose logs google | tail -30
+          docker compose logs --tail 150 postiz

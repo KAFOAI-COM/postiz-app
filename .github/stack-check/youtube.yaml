@@ -1,0 +1,18 @@
+services:
+  postiz:
+    environment:
+      YOUTUBE_CLIENT_ID: fake-client
+      YOUTUBE_CLIENT_SECRET: fake-secret
+      DISABLE_REGISTRATION: 'true'
+      DISABLE_SSRF_PROTECTION: 'true'
+      API_LIMIT: '1000'
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+    volumes: ['${TLS_DIR}:/tls:ro']
+  google:
+    image: node:22-alpine
+    command: ['node', '/google.js']
+    volumes: ['./google.js:/google.js:ro', '${TLS_DIR}:/tls:ro']
+    ports: ['127.0.0.1:8081:8080']
+    networks:
+      default:
+        aliases: [www.googleapis.com, oauth2.googleapis.com, youtube.googleapis.com, youtubeanalytics.googleapis.com, accounts.google.com]
