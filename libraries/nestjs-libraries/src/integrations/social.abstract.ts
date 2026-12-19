@@ -157,6 +157,10 @@ export class ToolRefusedError extends Error {
   }
 }
 
+// The login works but does not own the picked page or channel. Only a fixed
+// message may be used, it is shown to the person connecting the channel.
+export class OtherAccountError extends Error {}
+
 export class NotEnoughScopes {
   constructor(
     public message = 'Not enough scopes, when choosing a provider, please add all the scopes'

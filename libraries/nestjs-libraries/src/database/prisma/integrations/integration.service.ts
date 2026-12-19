@@ -19,6 +19,7 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { automationsEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import {
   NotEnoughScopes,
+  OtherAccountError,
   RefreshToken,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { IntegrationTimeDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.time.dto';
@@ -626,10 +627,14 @@ export class IntegrationService {
       );
     }
 
-    const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
-      data
-    );
+    const getIntegrationInformation = await provider
+      .fetchPageInformation(getIntegration.token, data)
+      .catch((err) => {
+        if (err instanceof OtherAccountError) {
+          throw new HttpException(err.message, HttpStatus.BAD_REQUEST);
+        }
+        throw err;
+      });
 
     // a page the login cannot read comes back without an id
     if (!getIntegrationInformation?.id) {
@@ -677,8 +682,12 @@ export class IntegrationService {
       getIntegration
     );
 
+    // a newer sign-in took this channel over while the page was being saved
     if (!saved) {
-      throw new HttpException('Invalid request', HttpStatus.BAD_REQUEST);
+      throw new HttpException(
+        'This sign-in was replaced by a newer one, please connect again',
+        HttpStatus.BAD_REQUEST
+      );
     }
 
     return { success: true };

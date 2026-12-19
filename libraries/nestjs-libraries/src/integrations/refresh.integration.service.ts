@@ -1,4 +1,10 @@
-import { forwardRef, Inject, Injectable } from '@nestjs/common';
+import {
+  forwardRef,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+} from '@nestjs/common';
 import { Integration } from '@prisma/client';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -8,6 +14,17 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { TemporalService } from 'nestjs-temporal-core';
 import { timer } from '@gitroom/helpers/utils/timer';
+
+// The renewal failed for a reason that says nothing about the channel. Thrown
+// instead of returning false, which callers answer by disconnecting it.
+export class RefreshLater extends HttpException {
+  constructor(provider: string) {
+    super(
+      `${provider} could not renew the access to this channel right now, please try again later`,
+      HttpStatus.SERVICE_UNAVAILABLE
+    );
+  }
+}
 
 @Injectable()
 export class RefreshIntegrationService {
@@ -145,6 +162,10 @@ export class RefreshIntegrationService {
           'no access token returned'
       );
 
+      if (refreshError && socialProvider.temporaryRefreshError?.(refreshError)) {
+        throw new RefreshLater(socialProvider.name);
+      }
+
       // informAboutRefreshError (with the failure cause) already notifies
       // the user, and refreshNeeded sets the same flag disconnectChannel
       // would — calling disconnectChannel here sent a second, cause-less
@@ -187,6 +208,9 @@ export class RefreshIntegrationService {
         `Could not reconnect ${integration.providerIdentifier} integration ${integration.id} after a successful token refresh`,
         err?.response?.data || err?.message || err
       );
+      if (socialProvider.temporaryRefreshError?.(err)) {
+        throw new RefreshLater(socialProvider.name);
+      }
       throw err;
     }
 
