@@ -1,0 +1,3 @@
+services:
+  postiz:
+    environment: { RUN_CRON: 'true' }

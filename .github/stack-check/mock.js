@@ -4,7 +4,7 @@ require('http').createServer((q, s) => {
   let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
     s.setHeader('content-type', 'application/json');
     if (q.url.startsWith('/api/v1/statuses')) {
-      const text = (/(REPEAT|SINGLE|CONTROL)/.exec(b) || [])[1] || 'other';
+      const text = (/(HELD|GONE)/.exec(b) || [])[1] || 'other';
       if (q.method === 'POST') console.log('SENT', new Date().toISOString(), text);
       return s.end(JSON.stringify({ id: 's' + ++n, url: 'http://mock:8080/s' + n }));
     }
