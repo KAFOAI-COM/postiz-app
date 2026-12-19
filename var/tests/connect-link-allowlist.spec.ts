@@ -25,6 +25,7 @@ const manager = {
   isHiddenProvider: () => false,
   getLinkableSocialsIntegrations: () => linkable,
   getSocialIntegration: () => provider,
+  generateAuthUrl: (current: any) => current.generateAuthUrl(),
 };
 
 // A chainable stand-in for zod, the tool's schemas are not under test
