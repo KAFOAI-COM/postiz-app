@@ -20,6 +20,24 @@ const { PostActivity } = loadSource(
     lodash: jest.requireActual('lodash'),
   },
 );
+const hourlySearch = jest.fn();
+const patched = jest.fn();
+let hours = 0;
+const { missingPostWorkflow } = loadSource(
+  'apps/orchestrator/src/workflows/missing.post.workflow.ts',
+  {
+    '@temporalio/workflow': {
+      proxyActivities: () => ({
+        searchForMissingThreeHoursPosts: hourlySearch,
+      }),
+      patched,
+      workflowInfo: () => ({ historyLength: 0 }),
+      sleep: async () => {
+        if (!hours--) throw new Error('end of the test');
+      },
+    },
+  },
+);
 const store = new Map<string, string>();
 let redis: Promise<void> | undefined;
 const { PostsService } = loadSource(
@@ -68,11 +86,13 @@ const changeState = jest.fn();
 const terminate = jest.fn();
 const search = jest.fn();
 const refresh = jest.fn();
+const getPostState = jest.fn();
+const getHandle = jest.fn();
 
 const service = Object.create(PostsService.prototype);
 service._postRepository = {
   searchForMissingThreeHoursPosts: search,
-  getPostState: async () => ({ state: 'QUEUE' }),
+  getPostState,
   getPostById: async () => current,
   changeState,
 };
@@ -81,7 +101,7 @@ const temporal = {
     getRawClient: () => ({
       workflow: {
         signalWithStart: start,
-        getHandle: () => ({ describe: () => run(), terminate }),
+        getHandle,
       },
     }),
   },
@@ -95,6 +115,11 @@ const activity = new PostActivity(
   null,
   temporal,
 );
+const open = (hours: number, runId: string) => ({
+  status: { name: 'RUNNING' },
+  startTime: new Date(Date.now() - hours * hour),
+  runId,
+});
 const notRunning = async () => {
   throw Object.assign(new Error(), { name: 'WorkflowNotFoundError' });
 };
@@ -104,6 +129,11 @@ const reason = 'YouTube could not renew the access to this channel right now';
 beforeEach(() => {
   jest.clearAllMocks();
   search.mockImplementation(async () => posts);
+  getPostState.mockImplementation(async (id: string) => ({
+    state: 'QUEUE',
+    publishDate: posts.find((p) => p.id === id).publishDate,
+  }));
+  getHandle.mockImplementation(() => ({ describe: () => run(), terminate }));
   start.mockResolvedValue(undefined);
   changeState.mockResolvedValue(undefined);
   terminate.mockResolvedValue(undefined);
@@ -121,7 +151,7 @@ afterEach(() => jest.restoreAllMocks());
 
 describe('a post that waits for its platform', () => {
   it('is started again every hour, without a notice at first', async () => {
-    posts = [late(1), late(2.9)];
+    posts = [late(1), late(2.9, { id: 'second' })];
     await sweep();
     expect(start).toHaveBeenCalledTimes(2);
     expect(notify).not.toHaveBeenCalled();
@@ -166,6 +196,7 @@ describe('a post that waits for its platform', () => {
       'ERROR',
       expect.stringContaining(reason),
       posts[0],
+      posts[0].publishDate,
     );
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify.mock.calls[0][5]).toBe('fail');
@@ -189,17 +220,50 @@ describe('a post that waits for its platform', () => {
   });
 
   it('is given up when its run never ends, and cannot go out afterwards', async () => {
-    run = async () => ({ status: { name: 'RUNNING' } });
+    run = async () => open(61, 'stuck');
     posts = [late(61)];
     await sweep();
+    expect(getHandle).toHaveBeenLastCalledWith('post_post', 'stuck');
     expect(terminate).toHaveBeenCalledTimes(1);
     expect(changeState).toHaveBeenCalledWith(
       'post',
       'ERROR',
       expect.stringContaining('may already be published'),
       posts[0],
+      posts[0].publishDate,
     );
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1, 48, 61])(
+    'is left alone when it was moved during the search (%s hours late)',
+    async (hoursLate) => {
+      posts = [late(hoursLate)];
+      getPostState.mockResolvedValue({
+        state: 'QUEUE',
+        publishDate: new Date(Date.now() + hour),
+      });
+      run = async () => open(61, 'old');
+      await sweep();
+      expect(start).not.toHaveBeenCalled();
+      expect(terminate).not.toHaveBeenCalled();
+      expect(changeState).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    },
+  );
+
+  it('is read again after its run, so a new run is never ended', async () => {
+    posts = [late(61)];
+    run = async () => {
+      getPostState.mockResolvedValue({
+        state: 'QUEUE',
+        publishDate: new Date(Date.now() + hour),
+      });
+      return open(61, 'old');
+    };
+    await sweep();
+    expect(terminate).not.toHaveBeenCalled();
+    expect(changeState).not.toHaveBeenCalled();
   });
 
   it('says that it may be published when only its run was ended before', async () => {
@@ -212,10 +276,20 @@ describe('a post that waits for its platform', () => {
   });
 
   it('is not given up while its run cannot be ended', async () => {
-    run = async () => ({ status: { name: 'RUNNING' } });
+    run = async () => open(61, 'stuck');
     terminate.mockRejectedValue(new Error('unavailable'));
     posts = [late(61)];
     await sweep();
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(changeState).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is left alone when it was queued again for the same date', async () => {
+    run = async () => open(0.1, 'new');
+    posts = [late(61)];
+    await sweep();
+    expect(terminate).not.toHaveBeenCalled();
     expect(changeState).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
   });
@@ -325,6 +399,29 @@ describe('the hourly search', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('starts every post, and ends soon, while Redis is down', async () => {
+    jest.useFakeTimers();
+    try {
+      redis = new Promise(() => undefined);
+      const other = { ...integration, id: 'other' };
+      posts = [
+        late(48, { id: 'old' }),
+        late(4),
+        late(5, { id: 'second', integration: other }),
+        late(1, { id: 'third' }),
+      ];
+      const done = jest.fn();
+      sweep().then(done);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(start).toHaveBeenCalledTimes(3);
+      await jest.advanceTimersByTimeAsync(60 * 1000);
+      expect(done).toHaveBeenCalled();
+      expect(changeState).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('gives up a post once after Redis was down for several searches', async () => {
     jest.useFakeTimers();
     try {
@@ -359,6 +456,25 @@ describe('the hourly search', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('the hourly workflow', () => {
+  beforeEach(() => {
+    hours = 2;
+    hourlySearch.mockRejectedValue(new Error('broken'));
+  });
+
+  it('goes on after a search that failed for good', async () => {
+    patched.mockReturnValue(true);
+    await expect(missingPostWorkflow()).rejects.toThrow('end of the test');
+    expect(hourlySearch).toHaveBeenCalledTimes(3);
+  });
+
+  it('still ends in a run that failed before this change', async () => {
+    patched.mockReturnValue(false);
+    await expect(missingPostWorkflow()).rejects.toThrow('broken');
+    expect(hourlySearch).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -447,6 +563,7 @@ describe('a repeating post that stops', () => {
 
 describe('the stored posts', () => {
   const findMany = jest.fn();
+  const update = jest.fn();
   // the sources above already loaded their own stand-in for dayjs
   jest.resetModules();
   const { PostsRepository } = loadSource(
@@ -469,12 +586,22 @@ describe('the stored posts', () => {
     },
   );
   const repository = Object.create(PostsRepository.prototype);
-  repository._post = { model: { post: { findMany } } };
+  repository._post = { model: { post: { findMany, update } } };
 
   it('show why a post was given up', () => {
     const error = `${limits.LATE_POST_ERROR}: ${reason}`;
     expect(repository.curatedError(error, integration)).toBe(error);
     expect(repository.curatedError('No Post', integration)).toBe(null);
+  });
+
+  it('are only given up while they wait for the same date', async () => {
+    const publishDate = new Date();
+    await repository.changeState('post', 'ERROR', 'late', null, publishDate);
+    await repository.changeState('post', 'ERROR', 'late');
+    expect(update.mock.calls.map(([{ where }]) => where)).toEqual([
+      { id: 'post', state: 'QUEUE', publishDate },
+      { id: 'post' },
+    ]);
   });
 
   it('are found on a stopped channel only to be given up', () => {
