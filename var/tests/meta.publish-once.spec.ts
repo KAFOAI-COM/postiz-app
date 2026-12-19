@@ -47,6 +47,13 @@ const answer = (status: number, body: any) => () =>
 const lost = (code: string) => () => {
   throw Object.assign(new TypeError('fetch failed'), { cause: { code } });
 };
+const cutOff = () =>
+  new Response(
+    new ReadableStream({
+      start: (body) => body.error(new TypeError('terminated')),
+    }),
+    { status: 200 },
+  );
 const serverError = answer(500, { error: { code: 2, message: 'Try later' } });
 const tooMany = answer(429, { error: { code: 4, message: 'Slow down' } });
 
@@ -89,6 +96,8 @@ const unclear: [string, () => Response][] = [
   ['a 429', tooMany],
   ['a lost connection', lost('ECONNRESET')],
   ['an answer that never came', lost('UND_ERR_HEADERS_TIMEOUT')],
+  ['a 200 whose body never arrived', cutOff],
+  ['a 200 with half a body', () => new Response('{"id":"12', { status: 200 })],
 ];
 
 describe('Facebook publishes once', () => {
@@ -148,8 +157,8 @@ describe('Facebook publishes once', () => {
     expect(sent(address)).toHaveLength(1);
   });
 
-  it('does not repeat a comment after a 500', async () => {
-    routes = [[/\/comments\?/, [serverError]]];
+  it.each(unclear)('does not repeat a comment after %s', async (_, reply) => {
+    routes = [[/\/comments\?/, [reply]]];
     await expect(
       provider.comment(
         'page',
@@ -299,8 +308,33 @@ describe('Instagram publishes once', () => {
     expect(sent(publish)).toHaveLength(2);
   });
 
-  it('does not repeat a comment after a 500', async () => {
-    routes = [[/\/comments\?/, [serverError]]];
+  it('keeps a comment that is live when its link cannot be read', async () => {
+    routes = [
+      [/\/comments\?/, [answer(200, { id: 'live-comment' })]],
+      [/\/live-post\?fields=permalink/, [lost('ECONNRESET')]],
+    ];
+    await expect(
+      provider.comment(
+        'page',
+        'live-post',
+        undefined,
+        'token',
+        [{ id: 'comment', message: 'Hi', settings: {} }] as any,
+        integration,
+      ),
+    ).resolves.toEqual([
+      {
+        id: 'comment',
+        postId: 'live-comment',
+        releaseURL: 'https://www.instagram.com/kafo',
+        status: 'success',
+      },
+    ]);
+    expect(sent(/\/comments\?/)).toHaveLength(1);
+  });
+
+  it.each(unclear)('does not repeat a comment after %s', async (_, reply) => {
+    routes = [[/\/comments\?/, [reply]]];
     await expect(
       provider.comment(
         'page',

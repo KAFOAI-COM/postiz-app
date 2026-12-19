@@ -1369,20 +1369,18 @@ export class InstagramProvider
       )
     ).json();
 
-    // Get the permalink from the parent post
-    const { permalink } = await (
-      await this.fetch(
-        `https://${type}/${META_GRAPH_API_VERSION}/${postId}?fields=permalink&access_token=${
-          userToken || accessToken
-        }`
-      )
-    ).json();
-
     return [
       {
         id: commentPost.id,
         postId: commentId,
-        releaseURL: permalink,
+        // The permalink of the parent post. The comment is live: failing here
+        // would add it again
+        releaseURL: await this.igPermalink(
+          postId,
+          userToken || accessToken,
+          type,
+          integration
+        ),
         status: 'success',
       },
     ];

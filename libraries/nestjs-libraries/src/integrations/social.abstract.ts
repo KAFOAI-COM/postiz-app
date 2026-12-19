@@ -698,7 +698,8 @@ export abstract class SocialAbstract {
   }
 
   // `once` is for the call that makes a post public: it is never sent again
-  // when the platform may have handled it (429, 5xx, a lost connection).
+  // when the platform may have handled it (429, 5xx, a lost connection, also
+  // one lost in the middle of a 200, so the JSON answer is read here).
   async fetch(
     url: string,
     { once, ...options }: RequestInit & { once?: boolean } = {},
@@ -725,7 +726,14 @@ export abstract class SocialAbstract {
     });
 
     if (request.status === 200 || request.status === 201) {
-      return request;
+      if (!once) {
+        return request;
+      }
+      try {
+        return Response.json(await request.json(), { status: request.status });
+      } catch (err) {
+        throw new Unconfirmed(identifier, '{}', options.body || '{}');
+      }
     }
 
     let json = '{}';
