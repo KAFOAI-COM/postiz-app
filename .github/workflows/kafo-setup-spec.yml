@@ -1,0 +1,46 @@
+# One-off: the new connect tests against the code before the fix (must fail) and after it
+# (must pass), then every fork test. Runs only on pushes to its own branch. Never merged.
+name: Kafo setup spec
+
+on:
+  push:
+    branches:
+      - orchestrator/postiz-app-4/setup-check
+    paths:
+      - .github/workflows/kafo-setup-spec.yml
+
+permissions:
+  contents: read
+
+env:
+  FIX: 1c8c3585e2066ae10ca3a90a62c448fd08467460
+  SOURCE: libraries apps
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIX }}
+          fetch-depth: 10
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Before the fix (must fail)
+        run: |
+          git checkout -q 604a1609a11aa686956f425dd1e6adc674b2affa -- $SOURCE
+          if pnpm run test:kafo --verbose connect-not-set-up; then echo "::error::the tests pass without the fix"; exit 1; fi
+          git checkout -q HEAD -- $SOURCE
+      - name: After the fix (all fork tests)
+        run: git diff --exit-code HEAD && pnpm run test:kafo --verbose
+      - name: Everything still builds
+        run: |
+          pnpm run prisma-generate
+          pnpm run build:backend
+          pnpm run build:orchestrator
+          pnpm run build:frontend
