@@ -14,6 +14,12 @@ const table = async () => { const g = await google(); return rows().channels.fil
 const right = (t, want) => t.length === want.length && want.every((c) => t.some((x) => x.id === 'UC-' + c && x.name === 'Channel ' + c && x.tokenOf === c && x.renewOf === c && !x.unfinished && !x.refreshNeeded && !x.disabled));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+console.log('\n== 0. A channel type without keys');
+{ const type = 'instagram-standalone', want = 'Instagram (Standalone) is not set up on this server';
+  const d = await raw('GET', `/integrations/social/${type}`, undefined, jwt); ok(d.j?.err === true && d.j?.msg === want && !d.j?.url, 'the dashboard says it is not set up', d.t);
+  const a = await raw('GET', `/public/v1/social/${type}`); ok(a.s === 400 && a.j?.msg === want, 'the API says it is not set up', a.s + ' ' + a.t);
+  const y = await raw('GET', '/integrations/social/youtube', undefined, jwt); ok(/client_id=fake-client/.test(y.j?.url || ''), 'a channel type with keys still gets its address', y.s); }
+
 console.log('\n== 5. Google sign-in and registration stay closed');
 { console.log('sign-in link uses the YouTube client:', (await (await fetch(base + '/auth/oauth/GOOGLE')).text()).includes('client_id=fake-client'));
   const noAuth = (r) => !r.h.get('auth') && !r.h.getSetCookie().some((c) => c.startsWith('auth='));
