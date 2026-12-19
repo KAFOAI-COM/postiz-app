@@ -149,6 +149,28 @@ export class BadBody extends ApplicationFailure {
   }
 }
 
+// A publish call (`once` in this.fetch) ended without a clear answer: the post
+// may be live. A BadBody, so every workflow version stops instead of sending
+// the post again.
+export class Unconfirmed extends BadBody {
+  constructor(identifier: string, json: string, body: BodyInit) {
+    super(
+      identifier,
+      json,
+      body,
+      'The platform did not confirm this post, it may already be published. Please check the account before posting again to avoid duplicates'
+    );
+  }
+}
+
+// The connection was never made, so the platform received nothing
+const NOT_SENT = [
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+];
+
 // A provider @Tool refused the request for a known reason. Only a fixed
 // message and code may be used, they are returned to API callers as a 403.
 export class ToolRefusedError extends Error {
@@ -671,9 +693,11 @@ export abstract class SocialAbstract {
     return value;
   }
 
+  // `once` is for the call that makes a post public: it is never sent again
+  // when the platform may have handled it (429, 5xx, a lost connection).
   async fetch(
     url: string,
-    options: RequestInit = {},
+    { once, ...options }: RequestInit & { once?: boolean } = {},
     identifier = '',
     totalRetries = 0,
     ignoreConcurrency = false,
@@ -689,6 +713,11 @@ export abstract class SocialAbstract {
       ...options,
       // @ts-ignore - undici-only option, not in the lib.dom RequestInit type
       dispatcher: (options as any).dispatcher ?? getSsrfSafeDispatcher(),
+    }).catch((err) => {
+      if (once && !NOT_SENT.includes(err?.cause?.code || err?.code)) {
+        throw new Unconfirmed(identifier, '{}', options.body || '{}');
+      }
+      throw err;
     });
 
     if (request.status === 200 || request.status === 201) {
@@ -711,7 +740,15 @@ export abstract class SocialAbstract {
     const handleError = this.handleErrors(json || '{}', request.status);
 
     if (
-      request.status === 429 ||
+      once &&
+      (request.status === 429 || request.status >= 500) &&
+      (!handleError || handleError.type === 'retry')
+    ) {
+      throw new Unconfirmed(identifier, json, options.body || '{}');
+    }
+
+    if (
+      (request.status === 429 && !once) ||
       (request.status === 500 && !handleError) ||
       json.includes('rate_limit_exceeded') ||
       json.includes('Rate limit')
@@ -719,7 +756,7 @@ export abstract class SocialAbstract {
       await timer(5000);
       return this.fetch(
         url,
-        options,
+        { ...options, once },
         identifier,
         totalRetries + 1,
         ignoreConcurrency,
@@ -731,7 +768,7 @@ export abstract class SocialAbstract {
       await timer(5000);
       return this.fetch(
         url,
-        options,
+        { ...options, once },
         identifier,
         totalRetries + 1,
         ignoreConcurrency,

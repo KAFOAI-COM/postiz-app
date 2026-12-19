@@ -15,6 +15,7 @@ import dayjs from 'dayjs';
 import {
   BadBody,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import {
@@ -809,6 +810,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             }&access_token=${accessToken}`,
         {
           method: 'POST',
+          once: true,
         },
         item.kind === 'video'
           ? 'finish video story upload'
@@ -1037,6 +1039,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${id}/videos?access_token=${accessToken}&fields=id,permalink_url`,
           {
             method: 'POST',
+            once: true,
             headers: {
               'Content-Type': 'application/json',
             },
@@ -1113,6 +1116,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${id}/feed?access_token=${accessToken}&fields=id,permalink_url`,
             {
               method: 'POST',
+              once: true,
               headers: {
                 'Content-Type': 'application/json',
               },
@@ -1140,12 +1144,16 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       //   - malformed id  -> HTTP 400, code 100, message names
       //                      "text_format_preset_id" explicitly
       //   - retired numeric id -> HTTP 500, code 1, generic "unknown error"
-      //     (our fetch() retries 500s and then reports it with the body stripped)
       // So retry once without the preset on an explicit preset error or a
       // generic/unknown failure, but never on a recognized auth/token error
-      // (dropping the background can't fix that). A retry that only succeeds once
-      // the preset is removed confirms the preset was the cause.
+      // (dropping the background can't fix that), nor on a 500: Facebook can
+      // answer it for a post that went live, and this would post it twice. A
+      // retry that only succeeds once the preset is removed confirms the preset
+      // was the cause.
       const isPresetRejection = (err: any): boolean => {
+        if (err instanceof Unconfirmed) {
+          return false;
+        }
         const detail = `${err?.details?.[0]?.json ?? ''} ${err?.message ?? ''}`;
         if (
           /access token|re-authenticate|revoked|"code":\s*190\b/i.test(detail)
@@ -1216,6 +1224,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${replyToId}/comments?access_token=${accessToken}&fields=id,permalink_url`,
         {
           method: 'POST',
+          once: true,
           headers: {
             'Content-Type': 'application/json',
           },
