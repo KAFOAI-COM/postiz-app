@@ -16,6 +16,7 @@ import {
   BadBody,
   Disconnect,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { InstagramDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/instagram.dto';
@@ -815,8 +816,8 @@ export class InstagramProvider
     }
   }
 
-  // After a media_publish rejected with 2207032: whether Instagram reports
-  // the container as published anyway.
+  // After a media_publish rejected with 2207032 or left without a clear answer:
+  // whether Instagram reports the container as published anyway.
   private async igPublishedFailedMediaCreate(
     containerId: string,
     checkToken: string,
@@ -829,7 +830,7 @@ export class InstagramProvider
       status = 'probe failed';
     }
     console.log(
-      `Instagram answered media_publish with 2207032 for container ${containerId}: status ${status}`
+      `Instagram did not confirm media_publish for container ${containerId}: status ${status}`
     );
     return status === 'PUBLISHED';
   }
@@ -1134,15 +1135,19 @@ export class InstagramProvider
               `https://${pendingData.type}/${META_GRAPH_API_VERSION}/${igId}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
               {
                 method: 'POST',
+                once: true,
               }
             )
           ).json());
         } catch (err) {
-          // 2207032 on media_publish: ask Instagram whether the story went
-          // live anyway before failing it
+          // 2207032 or no clear answer on media_publish: ask Instagram whether
+          // the story went live anyway before failing it
           if (
             !(err instanceof BadBody) ||
-            !err.message.includes('Failed to create media') ||
+            !(
+              err instanceof Unconfirmed ||
+              err.message.includes('Failed to create media')
+            ) ||
             !(await this.igPublishedFailedMediaCreate(
               mediaCreationId,
               checkToken,
@@ -1214,6 +1219,7 @@ export class InstagramProvider
           `https://${pendingData.type}/${META_GRAPH_API_VERSION}/${igId}/media_publish?creation_id=${creationId}&access_token=${accessToken}&field=id`,
           {
             method: 'POST',
+            once: true,
           }
         )
       ).json());
@@ -1223,15 +1229,16 @@ export class InstagramProvider
       // failing a post that may already be live.
       if (
         err instanceof BadBody &&
-        err.message.includes('Failed to create media') &&
+        (err instanceof Unconfirmed ||
+          err.message.includes('Failed to create media')) &&
         (await this.igPublishedFailedMediaCreate(
           creationId!,
           checkToken,
           pendingData.type
         ))
       ) {
-        // same for 2207032; this can be a single story, which the newest
-        // media lookup may not return, so no media id here
+        // same for 2207032 and for no clear answer; this can be a single story,
+        // which the newest media lookup may not return, so no media id here
         return {
           status: 'completed',
           postId: creationId!,
@@ -1357,6 +1364,7 @@ export class InstagramProvider
         )}&access_token=${accessToken}`,
         {
           method: 'POST',
+          once: true,
         }
       )
     ).json();
