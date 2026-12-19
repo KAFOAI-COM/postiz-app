@@ -71,7 +71,7 @@ jobs:
         run: |
           . "$RUNNER_TEMP/lib.sh"
           tool date HELD 50; tool search wait; tool post HELD QUEUE RUNNING; tool notices 0
-          tool status HELD draft; tool status HELD schedule; tool date HELD 61; tool search wait
+          tool date HELD -168; tool status HELD draft; tool status HELD schedule; tool date HELD 61; tool search wait
           echo "queued again a moment ago:"; tool post HELD QUEUE RUNNING; tool notices 0
           sleep 400; tool search wait; tool post HELD ERROR TERMINATED 'may already be published'; tool notices 1 'may already be published'
           tool search wait; tool notices 1; test "$(sent HELD)" = 0
