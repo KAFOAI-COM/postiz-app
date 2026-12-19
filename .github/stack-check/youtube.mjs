@@ -15,7 +15,7 @@ const right = (t, want) => t.length === want.length && want.every((c) => t.some(
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 console.log('\n== 5. Google sign-in and registration stay closed');
-{ const link = await raw('GET', '/auth/oauth/GOOGLE', undefined, {}); console.log('sign-in link uses the YouTube client:', link.t.includes('client_id=fake-client'));
+{ console.log('sign-in link uses the YouTube client:', (await (await fetch(base + '/auth/oauth/GOOGLE')).text()).includes('client_id=fake-client'));
   const noAuth = (r) => !r.h.get('auth') && !r.h.getSetCookie().some((c) => c.startsWith('auth='));
   const ex = await raw('POST', '/auth/oauth/GOOGLE/exists', { code: 'stranger.Z' }, {}); ok(ex.s < 300 && ex.j?.token && noAuth(ex), 'unknown Google user gets no session', ex.s);
   const reg = await raw('POST', '/auth/register', { provider: 'GOOGLE', providerToken: ex.j?.token, email: 'stranger@example.com', password: '', company: 'Stranger' }, {}); ok(reg.s === 400 && noAuth(reg), 'Google registration is refused', reg.s + ' ' + reg.t);
