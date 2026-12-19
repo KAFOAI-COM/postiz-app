@@ -30,6 +30,12 @@ dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
+// A post that could not be published is given up after LATE_POST_HOURS. The
+// missing-posts sweep looks at a longer time, so it still finds it by then.
+export const MISSING_POSTS_DAYS = 3;
+export const LATE_POST_HOURS = 47;
+export const LATE_POST_ERROR = 'We tried for two days and could not publish it';
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -62,16 +68,26 @@ export class PostsRepository {
   searchForMissingThreeHoursPosts() {
     return this._post.model.post.findMany({
       where: {
-        integration: {
-          refreshNeeded: false,
-          inBetweenSteps: false,
-          disabled: false,
-          deletedAt: null,
-        },
-        // a day longer than a post may wait (LATE_LIMIT_MS), so a post that
-        // reached the limit is still found and marked as failed
+        OR: [
+          {
+            integration: {
+              refreshNeeded: false,
+              inBetweenSteps: false,
+              disabled: false,
+              deletedAt: null,
+            },
+          },
+          // only to be given up: its channel was stopped while it waited
+          {
+            integration: { deletedAt: null },
+            intervalInDays: null,
+            publishDate: {
+              lt: dayjs.utc().subtract(LATE_POST_HOURS, 'hour').toDate(),
+            },
+          },
+        ],
         publishDate: {
-          gte: dayjs.utc().subtract(3, 'day').toDate(),
+          gte: dayjs.utc().subtract(MISSING_POSTS_DAYS, 'day').toDate(),
           lt: dayjs.utc().toDate(),
         },
         state: 'QUEUE',
@@ -176,7 +192,8 @@ export class PostsRepository {
   // the 'Unknown Error' placeholder instead). Internal debug strings (e.g.
   // 'No Post') and unmapped failures come out as null, except the two
   // unconfirmed-post strings, which get the notification's text, and the
-  // reconnect / disabled channel stops, which get a fixed text.
+  // reconnect / disabled channel stops, which get a fixed text, and a post
+  // given up after two days, which is stored with its text.
   private curatedError(
     error?: string | null,
     integration?: { providerIdentifier: string; name: string }
@@ -194,6 +211,9 @@ export class PostsRepository {
       )}, but we couldn't confirm it was published. Please check your ${
         integration?.name
       } account before posting again to avoid duplicates.`;
+    }
+    if (error.startsWith(LATE_POST_ERROR)) {
+      return error;
     }
     const reconnect = `We couldn't post to ${capitalize(
       integration?.providerIdentifier
@@ -1565,7 +1585,8 @@ export class PostsRepository {
           not: null,
         },
         NOT: {
-          releaseId: 'missing',
+          // '' is a live post whose platform gave no id
+          releaseId: { in: ['missing', ''] },
         },
       },
       orderBy: {

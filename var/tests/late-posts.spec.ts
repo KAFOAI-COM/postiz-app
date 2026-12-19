@@ -1,6 +1,11 @@
 import { loadSource } from './controller-mocks';
 
 class RefreshLater extends Error {}
+const limits = {
+  MISSING_POSTS_DAYS: 3,
+  LATE_POST_HOURS: 47,
+  LATE_POST_ERROR: 'We tried for two days and could not publish it',
+};
 const info = { attempt: 3, workflowExecution: { workflowId: '' } };
 const { PostActivity } = loadSource(
   'apps/orchestrator/src/activities/post.activity.ts',
@@ -8,6 +13,7 @@ const { PostActivity } = loadSource(
     '@gitroom/nestjs-libraries/integrations/refresh.integration.service': {
       RefreshLater,
     },
+    '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository': limits,
     '@temporalio/activity': { Context: { current: () => ({ info }) } },
     '@temporalio/common': { TypedSearchAttributes: class {} },
   },
@@ -19,7 +25,11 @@ const { PostsService } = loadSource(
     '@gitroom/nestjs-libraries/redis/redis.service': {
       ioRedis: {
         get: async (key: string) => store.get(key),
-        set: async (key: string, value: string) => store.set(key, value),
+        set: async (...[key, value, , , mode]: string[]) => {
+          if (mode === 'NX' && store.has(key)) return null;
+          store.set(key, value);
+          return 'OK';
+        },
       },
     },
   },
@@ -113,6 +123,22 @@ describe('a post that waits for its platform', () => {
     expect(changeState).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify.mock.calls[0][2]).toContain(reason);
+  });
+
+  it('is not reported when it is only late', async () => {
+    posts = [late(4)];
+    await sweep();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('does not keep the others waiting when a notice fails', async () => {
+    notify.mockRejectedValue(new Error('mail'));
+    store.set('waiting:channel', reason);
+    posts = [late(4), late(48, { id: 'old' }), late(1, { id: 'next' })];
+    await sweep();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(changeState).toHaveBeenCalledTimes(1);
   });
 
   it('fails with the reason before the sweep stops looking at it', async () => {
@@ -219,13 +245,67 @@ describe('a repeating post that stops', () => {
       told();
     });
 
+    it('is reported when it was edited long after its first date', async () => {
+      current = { ...current, ...late(24 * 30), ...repeating, state: 'QUEUE' };
+      await renew();
+      told();
+    });
+
     it.each([
-      ['its first run, which the sweep starts again', { state: 'QUEUE' }],
+      [
+        'its first run, which the sweep starts again',
+        { state: 'QUEUE', publishDate: new Date() },
+      ],
       ['a post that does not repeat', { intervalInDays: null }],
     ])('is not reported for %s', async (_, more) => {
       current = { ...current, ...more };
       await renew();
       expect(notify).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('the stored posts', () => {
+  const findMany = jest.fn();
+  const { PostsRepository } = loadSource(
+    'libraries/nestjs-libraries/src/database/prisma/posts/posts.repository.ts',
+    {
+      dayjs: Object.assign(() => undefined, {
+        extend: () => undefined,
+        utc: (date?: Date) => {
+          let time = date ? new Date(date).getTime() : Date.now();
+          const day = {
+            subtract: (count: number, unit: 'day' | 'hour') => {
+              time -= count * (unit === 'day' ? 24 : 1) * hour;
+              return day;
+            },
+            toDate: () => new Date(time),
+          };
+          return day;
+        },
+      }),
+    },
+  );
+  const repository = Object.create(PostsRepository.prototype);
+  repository._post = { model: { post: { findMany } } };
+
+  it('show why a post was given up', () => {
+    const error = `${limits.LATE_POST_ERROR}: ${reason}`;
+    expect(repository.curatedError(error, integration)).toBe(error);
+    expect(repository.curatedError('No Post', integration)).toBe(null);
+  });
+
+  it('are found on a stopped channel only to be given up', () => {
+    repository.searchForMissingThreeHoursPosts();
+    const { OR, publishDate } = findMany.mock.calls[0][0].where;
+    expect(OR[0].integration).toMatchObject({ disabled: false });
+    expect(OR[1]).toMatchObject({
+      integration: { deletedAt: null },
+      intervalInDays: null,
+    });
+    const hoursAgo = (date: Date) =>
+      Math.round((Date.now() - date.getTime()) / hour);
+    expect(hoursAgo(OR[1].publishDate.lt)).toBe(47);
+    expect(hoursAgo(publishDate.gte)).toBe(72);
   });
 });

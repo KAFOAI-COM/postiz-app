@@ -6,6 +6,11 @@ import {
 } from 'nestjs-temporal-core';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import {
+  LATE_POST_ERROR,
+  LATE_POST_HOURS,
+  MISSING_POSTS_DAYS,
+} from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
+import {
   NotificationService,
   NotificationType,
 } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -100,9 +105,9 @@ function reanchorInterval(post: any) {
 
 // The missing-posts sweep starts a waiting post again every hour (a platform
 // that cannot renew the access of a channel, see RefreshLater). Tell the user
-// after a few hours, and give up after two days.
-const LATE_NOTICE_MS = 3 * 60 * 60 * 1000;
-const LATE_LIMIT_MS = 47 * 60 * 60 * 1000;
+// after a few hours, and give up after two days (LATE_POST_HOURS).
+const HOUR_MS = 60 * 60 * 1000;
+const LATE_NOTICE_MS = 3 * HOUR_MS;
 
 type LatePost = Awaited<
   ReturnType<PostsService['searchForMissingThreeHoursPosts']>
@@ -150,7 +155,7 @@ export class PostActivity {
         ? 0
         : Date.now() - new Date(post.publishDate).getTime();
 
-      if (late >= LATE_LIMIT_MS) {
+      if (late >= LATE_POST_HOURS * HOUR_MS) {
         await this.failLatePost(post);
         continue;
       }
@@ -190,23 +195,31 @@ export class PostActivity {
     }
   }
 
+  // A failed notice must not keep the sweep from the other posts
   private async informLatePost(post: LatePost) {
     const { id, name, providerIdentifier } = post.integration;
-    if (!(await this._postService.firstNotice(`late:${id}`, 24 * 60 * 60))) {
-      return;
-    }
+    try {
+      // without a reason the post is only late (the server was down, or its run
+      // is still in line) and was just started
+      const reason = await this._postService.getWaitingReason(id);
+      if (
+        !reason ||
+        !(await this._postService.firstNotice(`late:${id}`, 24 * 60 * 60))
+      ) {
+        return;
+      }
 
-    const reason = await this._postService.getWaitingReason(id);
-    await this._notificationService.inAppNotification(
-      post.organizationId,
-      `Your posts to ${providerIdentifier} for ${name} are waiting`,
-      `Your posts to ${providerIdentifier} for ${name} are waiting${
-        reason ? `: ${reason}` : ''
-      }. We try again every hour. A post that still waits after two days is marked as failed.`,
-      true,
-      false,
-      'info'
-    );
+      await this._notificationService.inAppNotification(
+        post.organizationId,
+        `Your posts to ${providerIdentifier} for ${name} are waiting`,
+        `Your posts to ${providerIdentifier} for ${name} are waiting: ${reason}. We try again every hour. A post that still waits after two days is marked as failed.`,
+        true,
+        false,
+        'info'
+      );
+    } catch (err) {
+      console.error(`Could not inform about the late post ${post.id}:`, err);
+    }
   }
 
   private async failLatePost(post: LatePost) {
@@ -227,19 +240,21 @@ export class PostActivity {
 
     const { id, name, providerIdentifier } = post.integration;
     const reason = await this._postService.getWaitingReason(id);
-    const error = `We tried for two days and could not publish it${
-      reason ? `: ${reason}` : ''
-    }`;
+    const error = `${LATE_POST_ERROR}${reason ? `: ${reason}` : ''}`;
 
     await this._postService.changeState(post.id, 'ERROR', error, post);
-    await this._notificationService.inAppNotification(
-      post.organizationId,
-      `We couldn't post to ${providerIdentifier} for ${name}`,
-      `We couldn't post to ${providerIdentifier} for ${name}. ${error}. Please check the channel and schedule the post again.`,
-      true,
-      false,
-      'fail'
-    );
+    try {
+      await this._notificationService.inAppNotification(
+        post.organizationId,
+        `We couldn't post to ${providerIdentifier} for ${name}`,
+        `We couldn't post to ${providerIdentifier} for ${name}. ${error}. Please check the channel and schedule the post again.`,
+        true,
+        false,
+        'fail'
+      );
+    } catch (err) {
+      console.error(`Could not inform about the failed post ${post.id}:`, err);
+    }
   }
 
   // Every run of a repeating post plans the next one when it is done: a run that
@@ -894,8 +909,9 @@ export class PostActivity {
     try {
       await this._postService.setWaitingReason(integration.id, err.message);
 
-      // The sweep only starts posts in QUEUE: a later run of a repeating post
-      // (its post was published before) is not started again by anyone
+      // The sweep only starts recent posts in QUEUE: a later run of a repeating
+      // post (published before, or edited long after its first date) is not
+      // started again by anyone
       const { attempt, workflowExecution } = Context.current().info;
       const [, postId] =
         /^post_([^_]+)/.exec(workflowExecution?.workflowId || '') || [];
@@ -907,7 +923,11 @@ export class PostActivity {
         postId,
         integration.organizationId
       );
-      if (post && post.state !== 'QUEUE') {
+      const swept =
+        post?.state === 'QUEUE' &&
+        Date.now() - new Date(post.publishDate).getTime() <
+          MISSING_POSTS_DAYS * 24 * HOUR_MS;
+      if (post && !swept) {
         await this.informRepeatStopped(post);
       }
     } catch (e) {

@@ -312,6 +312,24 @@ describe('Instagram publishes once', () => {
     });
   });
 
+  it('does not look for a story by its caption, stories have none', async () => {
+    routes = [[/\/page\/media\?/, [answer(200, { id: 'container' })]]];
+    const [{ pendingData }] = await provider.postPending(
+      'page',
+      'token',
+      [
+        {
+          id: 'post',
+          message: 'Hello',
+          settings: { post_type: 'story' },
+          media: [{ type: 'image', path: 'https://media.example/a.png' }],
+        },
+      ] as any,
+      integration,
+    );
+    expect(pendingData).toMatchObject({ postType: 'single', message: '' });
+  });
+
   describe.each(['single', 'carousel', 'stories'] as const)('%s', (type) => {
     // a story is also looked up before it is published
     const before = type === 'stories' ? [status('FINISHED')] : [];
@@ -326,7 +344,7 @@ describe('Instagram publishes once', () => {
         await expect(finalize(type)).resolves.toEqual({
           status: 'completed',
           releaseURL: 'https://www.instagram.com/kafo',
-          ...(type === 'stories' ? { postId: 'container' } : noId),
+          ...noId,
         });
         expect(sent(publish)).toHaveLength(1);
       },

@@ -102,11 +102,7 @@ export class PostsService {
 
   // true once per period, so a notice about the same thing is not repeated
   async firstNotice(about: string, seconds: number) {
-    if (await ioRedis.get(`notice:${about}`)) {
-      return false;
-    }
-    await ioRedis.set(`notice:${about}`, '1', 'EX', seconds);
-    return true;
+    return !!(await ioRedis.set(`notice:${about}`, '1', 'EX', seconds, 'NX'));
   }
 
   updatePost(id: string, postId: string, releaseURL: string) {

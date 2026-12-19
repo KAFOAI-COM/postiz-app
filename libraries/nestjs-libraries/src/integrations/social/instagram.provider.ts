@@ -1048,7 +1048,8 @@ export class InstagramProvider
               ? 'single'
               : 'carousel',
           containers: medias,
-          message: firstPost?.message || '',
+          // a story has no caption
+          message: isStory ? '' : firstPost?.message || '',
           ...(collaborators
             ? {
                 collaborators: firstPost.settings.collaborators!.map((p) =>
@@ -1200,17 +1201,25 @@ export class InstagramProvider
         lastMediaId = mediaId || lastMediaId;
       }
 
+      if (!lastMediaId) {
+        return this.igPublishedWithoutId(
+          pendingData.containers.at(-1)!,
+          '',
+          checkToken,
+          pendingData.type,
+          integration
+        );
+      }
+
       return {
         status: 'completed',
-        postId: lastMediaId || pendingData.containers.at(-1)!,
-        releaseURL: !lastMediaId
-          ? `https://www.instagram.com/${integration.profile}`
-          : await this.igPermalink(
-              lastMediaId,
-              checkToken,
-              pendingData.type,
-              integration
-            ),
+        postId: lastMediaId,
+        releaseURL: await this.igPermalink(
+          lastMediaId,
+          checkToken,
+          pendingData.type,
+          integration
+        ),
       };
     }
 
@@ -1277,8 +1286,7 @@ export class InstagramProvider
           pendingData.type
         ))
       ) {
-        // same for 2207032 and for no clear answer; this can be a single story,
-        // which the newest media lookup may not return, so match the caption
+        // same for 2207032 and for no clear answer
         return this.igPublishedWithoutId(
           creationId!,
           pendingData.message || '',
