@@ -471,6 +471,12 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     });
   }
 
+  hasAppKeys() {
+    return process.env.X_OAUTH_VERSION === '2'
+      ? !!process.env.X_CLIENT_ID
+      : !!process.env.X_API_KEY && !!process.env.X_API_SECRET;
+  }
+
   async generateAuthUrl() {
     if (process.env.X_OAUTH_VERSION === '2') {
       const { url, codeVerifier, state } =

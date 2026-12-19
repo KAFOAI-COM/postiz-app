@@ -1151,9 +1151,6 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       // retry that only succeeds once the preset is removed confirms the preset
       // was the cause.
       const isPresetRejection = (err: any): boolean => {
-        if (err instanceof Unconfirmed) {
-          return false;
-        }
         const detail = `${err?.details?.[0]?.json ?? ''} ${err?.message ?? ''}`;
         if (
           /access token|re-authenticate|revoked|"code":\s*190\b/i.test(detail)
@@ -1171,6 +1168,16 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       try {
         feedResult = await publishFeed(!!presetId);
       } catch (err) {
+        // a retired background can answer like this too: name it
+        if (presetId && err instanceof Unconfirmed) {
+          const [details] = (err.details || []) as any[];
+          throw new Unconfirmed(
+            this.identifier,
+            details?.json,
+            details?.body,
+            '. If it is not there, Facebook may no longer offer the background of this post, please choose another one'
+          );
+        }
         if (!presetId || !isPresetRejection(err)) {
           throw err;
         }

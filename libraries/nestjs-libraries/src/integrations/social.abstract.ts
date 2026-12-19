@@ -153,12 +153,12 @@ export class BadBody extends ApplicationFailure {
 // may be live. A BadBody, so every workflow version stops instead of sending
 // the post again.
 export class Unconfirmed extends BadBody {
-  constructor(identifier: string, json: string, body: BodyInit) {
+  constructor(identifier: string, json: string, body: BodyInit, hint = '') {
     super(
       identifier,
       json,
       body,
-      'The platform did not confirm this post, it may already be published. Please check the account before posting again to avoid duplicates'
+      `The platform did not confirm this post, it may already be published. Please check the account before posting again to avoid duplicates${hint}`
     );
   }
 }
@@ -698,7 +698,8 @@ export abstract class SocialAbstract {
   }
 
   // `once` is for the call that makes a post public: it is never sent again
-  // when the platform may have handled it (429, 5xx, a lost connection).
+  // when the platform may have handled it (429, 5xx, a lost connection, also
+  // one lost in the middle of a 200, so the JSON answer is read here).
   async fetch(
     url: string,
     { once, ...options }: RequestInit & { once?: boolean } = {},
@@ -725,7 +726,14 @@ export abstract class SocialAbstract {
     });
 
     if (request.status === 200 || request.status === 201) {
-      return request;
+      if (!once) {
+        return request;
+      }
+      try {
+        return Response.json(await request.json(), { status: request.status });
+      } catch (err) {
+        throw new Unconfirmed(identifier, '{}', options.body || '{}');
+      }
     }
 
     let json = '{}';

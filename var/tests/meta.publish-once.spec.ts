@@ -47,6 +47,13 @@ const answer = (status: number, body: any) => () =>
 const lost = (code: string) => () => {
   throw Object.assign(new TypeError('fetch failed'), { cause: { code } });
 };
+const cutOff = () =>
+  new Response(
+    new ReadableStream({
+      start: (body) => body.error(new TypeError('terminated')),
+    }),
+    { status: 200 },
+  );
 const serverError = answer(500, { error: { code: 2, message: 'Try later' } });
 const tooMany = answer(429, { error: { code: 4, message: 'Slow down' } });
 
@@ -61,6 +68,7 @@ beforeEach(() => {
   routes = [];
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
   global.fetch = (async (url: string, options: any) => {
     calls.push({ url, body: options?.body && JSON.parse(options.body) });
     const route = routes.find(([address]) => address.test(url));
@@ -89,6 +97,8 @@ const unclear: [string, () => Response][] = [
   ['a 429', tooMany],
   ['a lost connection', lost('ECONNRESET')],
   ['an answer that never came', lost('UND_ERR_HEADERS_TIMEOUT')],
+  ['a 200 whose body never arrived', cutOff],
+  ['a 200 with half a body', () => new Response('{"id":"12', { status: 200 })],
 ];
 
 describe('Facebook publishes once', () => {
@@ -148,8 +158,8 @@ describe('Facebook publishes once', () => {
     expect(sent(address)).toHaveLength(1);
   });
 
-  it('does not repeat a comment after a 500', async () => {
-    routes = [[/\/comments\?/, [serverError]]];
+  it.each(unclear)('does not repeat a comment after %s', async (_, reply) => {
+    routes = [[/\/comments\?/, [reply]]];
     await expect(
       provider.comment(
         'page',
@@ -177,7 +187,10 @@ describe('Facebook publishes once', () => {
     ];
     await expect(
       post({ text_format_preset_id: '123' }),
-    ).rejects.toMatchObject(unconfirmed);
+    ).rejects.toMatchObject({
+      ...unconfirmed,
+      message: expect.stringMatching(/did not confirm this post.*background/),
+    });
     expect(sent(/\/feed\?/)).toHaveLength(1);
   });
 
@@ -238,6 +251,85 @@ describe('Instagram publishes once', () => {
   const publish = /\/media_publish\?/;
   const container = /\/container\?/;
 
+  // a comment sent to the container's id would fail and mark a live post failed
+  const noId = { postId: '', note: expect.stringContaining('first comment') };
+
+  describe.each(['single', 'carousel'] as const)('%s', (postType) => {
+    const media = (caption: string, minutesAgo = 1) =>
+      answer(200, {
+        data: [
+          {
+            id: 'media',
+            caption,
+            timestamp: new Date(Date.now() - minutesAgo * 60000).toISOString(),
+          },
+        ],
+      });
+    const pendingData = {
+      type: 'graph.facebook.com',
+      postType,
+      containers: ['container'],
+      message: 'Hello',
+      ...(postType === 'carousel' ? { carouselId: 'container' } : {}),
+    };
+    const recent = /\/page\/media\?/;
+
+    it.each(['finalizePost', 'checkPostStatus'] as const)(
+      'finds the media of a published post in %s',
+      async (step) => {
+        routes = [
+          [publish, [serverError]],
+          [container, [status('PUBLISHED')]],
+          [recent, [media('Hello')]],
+          [/\/media\?fields=permalink/, [answer(200, { permalink: 'link' })]],
+        ];
+        await expect(
+          provider[step]('token', pendingData, integration),
+        ).resolves.toEqual({
+          status: 'completed',
+          postId: 'media',
+          releaseURL: 'link',
+        });
+      },
+    );
+
+    it.each([
+      ['another caption', media('Other')],
+      ['an old post with the caption', media('Hello', 60)],
+      ['no answer', serverError],
+    ])('gives no id with %s', async (_, reply) => {
+      routes = [
+        [container, [status('PUBLISHED')]],
+        [recent, [reply]],
+      ];
+      await expect(
+        provider.checkPostStatus('token', pendingData, integration),
+      ).resolves.toEqual({
+        status: 'completed',
+        releaseURL: 'https://www.instagram.com/kafo',
+        ...noId,
+      });
+    });
+  });
+
+  it('does not look for a story by its caption, stories have none', async () => {
+    routes = [[/\/page\/media\?/, [answer(200, { id: 'container' })]]];
+    const [{ pendingData }] = await provider.postPending(
+      'page',
+      'token',
+      [
+        {
+          id: 'post',
+          message: 'Hello',
+          settings: { post_type: 'story' },
+          media: [{ type: 'image', path: 'https://media.example/a.png' }],
+        },
+      ] as any,
+      integration,
+    );
+    expect(pendingData).toMatchObject({ postType: 'single', message: '' });
+  });
+
   describe.each(['single', 'carousel', 'stories'] as const)('%s', (type) => {
     // a story is also looked up before it is published
     const before = type === 'stories' ? [status('FINISHED')] : [];
@@ -251,8 +343,8 @@ describe('Instagram publishes once', () => {
         ];
         await expect(finalize(type)).resolves.toEqual({
           status: 'completed',
-          postId: 'container',
           releaseURL: 'https://www.instagram.com/kafo',
+          ...noId,
         });
         expect(sent(publish)).toHaveLength(1);
       },
@@ -299,8 +391,33 @@ describe('Instagram publishes once', () => {
     expect(sent(publish)).toHaveLength(2);
   });
 
-  it('does not repeat a comment after a 500', async () => {
-    routes = [[/\/comments\?/, [serverError]]];
+  it('keeps a comment that is live when its link cannot be read', async () => {
+    routes = [
+      [/\/comments\?/, [answer(200, { id: 'live-comment' })]],
+      [/\/live-post\?fields=permalink/, [lost('ECONNRESET')]],
+    ];
+    await expect(
+      provider.comment(
+        'page',
+        'live-post',
+        undefined,
+        'token',
+        [{ id: 'comment', message: 'Hi', settings: {} }] as any,
+        integration,
+      ),
+    ).resolves.toEqual([
+      {
+        id: 'comment',
+        postId: 'live-comment',
+        releaseURL: 'https://www.instagram.com/kafo',
+        status: 'success',
+      },
+    ]);
+    expect(sent(/\/comments\?/)).toHaveLength(1);
+  });
+
+  it.each(unclear)('does not repeat a comment after %s', async (_, reply) => {
+    routes = [[/\/comments\?/, [reply]]];
     await expect(
       provider.comment(
         'page',

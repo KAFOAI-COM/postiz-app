@@ -47,6 +47,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  hasAppKeys() {
+    return !!process.env.TELEGRAM_TOKEN;
+  }
+
   async generateAuthUrl() {
     const state = makeSecureId(17);
     const word = makeSecureId(10);

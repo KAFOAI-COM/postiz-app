@@ -199,6 +199,9 @@ const googleError = (status: number, data: any) =>
 const quota = googleError(403, {
   error: { code: 403, errors: [{ reason: 'quotaExceeded' }] },
 });
+const accountClosed = googleError(403, {
+  error: { code: 403, errors: [{ reason: 'authenticatedUserAccountClosed' }] },
+});
 const temporary: [string, Error][] = [
   ['the quota of the project is used up', quota],
   ['too many requests', googleError(429, { error: { code: 429 } })],
@@ -290,6 +293,7 @@ describe('YouTube token renewal', () => {
   it.each([
     ['renew', googleError(400, { error: 'invalid_grant' })],
     ['userinfo', googleError(401, { error: { status: 'UNAUTHENTICATED' } })],
+    ['userinfo', accountClosed],
   ] as const)('stops the channel of a revoked login (%s)', async (step, error) => {
     const { channels, activity } = setup();
     mockGoogle[step].mockRejectedValueOnce(error);

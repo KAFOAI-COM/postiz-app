@@ -777,15 +777,15 @@ export class InstagramProvider
     }
   }
 
-  // Log only: whether a media published in the last 15 minutes carries the
-  // caption we sent, to learn if a rejected media_publish went live anyway.
-  private async igLogRecentMediaMatch(
+  // The id of a media published in the last 15 minutes with the caption we sent,
+  // '' without one: to learn if a rejected media_publish went live anyway.
+  private async igRecentMediaMatch(
     containerId: string,
     igId: string,
     caption: string,
     checkToken: string,
     type: string
-  ) {
+  ): Promise<string> {
     try {
       const { data } = await (
         await this.fetch(
@@ -806,14 +806,50 @@ export class InstagramProvider
           (m.caption || '').trim() === caption.trim()
       );
       console.log(
-        `Instagram blocked media_publish for container ${containerId}: recent media ${recent.length}, caption match ${match?.id || 'none'}`
+        `Instagram did not confirm media_publish for container ${containerId}: recent media ${recent.length}, caption match ${match?.id || 'none'}`
       );
+      return match?.id || '';
     } catch (e) {
       console.error(
-        `Instagram blocked media_publish for container ${containerId}: recent media read failed`,
+        `Instagram did not confirm media_publish for container ${containerId}: recent media read failed`,
         e
       );
+      return '';
     }
+  }
+
+  // Instagram reports the container as published, but gave no id for its media.
+  // A comment needs the media id and fails with the container's, which would
+  // mark a live post as failed: without it the post has no id and no comments.
+  private async igPublishedWithoutId(
+    containerId: string,
+    caption: string,
+    checkToken: string,
+    type: string,
+    integration: Integration
+  ): Promise<PendingCheckResponse> {
+    const mediaId =
+      caption.trim() &&
+      (await this.igRecentMediaMatch(
+        containerId,
+        integration.internalId,
+        caption,
+        checkToken,
+        type
+      ));
+
+    return {
+      status: 'completed',
+      postId: mediaId || '',
+      releaseURL: mediaId
+        ? await this.igPermalink(mediaId, checkToken, type, integration)
+        : `https://www.instagram.com/${integration.profile}`,
+      ...(mediaId
+        ? {}
+        : {
+            note: 'Your post is live, but Instagram did not tell us its id. If it has a first comment, please add it on Instagram',
+          }),
+    };
   }
 
   // After a media_publish rejected with 2207032 or left without a clear answer:
@@ -1012,7 +1048,8 @@ export class InstagramProvider
               ? 'single'
               : 'carousel',
           containers: medias,
-          message: firstPost?.message || '',
+          // a story has no caption
+          message: isStory ? '' : firstPost?.message || '',
           ...(collaborators
             ? {
                 collaborators: firstPost.settings.collaborators!.map((p) =>
@@ -1059,11 +1096,13 @@ export class InstagramProvider
       // a previous finalizePost published but died before reporting: the post
       // is live, never publish again
       if (status === 'PUBLISHED') {
-        return {
-          status: 'completed',
-          postId: pendingData.carouselId,
-          releaseURL: `https://www.instagram.com/${integration.profile}`,
-        };
+        return this.igPublishedWithoutId(
+          pendingData.carouselId,
+          pendingData.message || '',
+          checkToken,
+          pendingData.type,
+          integration
+        );
       }
 
       return { status: 'ready', pendingData };
@@ -1084,11 +1123,13 @@ export class InstagramProvider
         // a previous finalizePost died mid-way: a single post is fully live,
         // stories are resumed by finalizePost (it skips published containers)
         if (pendingData.postType === 'single') {
-          return {
-            status: 'completed',
-            postId: containerId,
-            releaseURL: `https://www.instagram.com/${integration.profile}`,
-          };
+          return this.igPublishedWithoutId(
+            containerId,
+            pendingData.message || '',
+            checkToken,
+            pendingData.type,
+            integration
+          );
         }
       }
     }
@@ -1160,17 +1201,25 @@ export class InstagramProvider
         lastMediaId = mediaId || lastMediaId;
       }
 
+      if (!lastMediaId) {
+        return this.igPublishedWithoutId(
+          pendingData.containers.at(-1)!,
+          '',
+          checkToken,
+          pendingData.type,
+          integration
+        );
+      }
+
       return {
         status: 'completed',
-        postId: lastMediaId || pendingData.containers.at(-1)!,
-        releaseURL: !lastMediaId
-          ? `https://www.instagram.com/${integration.profile}`
-          : await this.igPermalink(
-              lastMediaId,
-              checkToken,
-              pendingData.type,
-              integration
-            ),
+        postId: lastMediaId,
+        releaseURL: await this.igPermalink(
+          lastMediaId,
+          checkToken,
+          pendingData.type,
+          integration
+        ),
       };
     }
 
@@ -1237,20 +1286,21 @@ export class InstagramProvider
           pendingData.type
         ))
       ) {
-        // same for 2207032 and for no clear answer; this can be a single story,
-        // which the newest media lookup may not return, so no media id here
-        return {
-          status: 'completed',
-          postId: creationId!,
-          releaseURL: `https://www.instagram.com/${integration.profile}`,
-        };
+        // same for 2207032 and for no clear answer
+        return this.igPublishedWithoutId(
+          creationId!,
+          pendingData.message || '',
+          checkToken,
+          pendingData.type,
+          integration
+        );
       }
 
       if (!(err instanceof BadBody) || !err.message.includes('blocked')) {
         throw err;
       }
 
-      await this.igLogRecentMediaMatch(
+      await this.igRecentMediaMatch(
         creationId!,
         igId,
         pendingData.message || '',
@@ -1369,20 +1419,18 @@ export class InstagramProvider
       )
     ).json();
 
-    // Get the permalink from the parent post
-    const { permalink } = await (
-      await this.fetch(
-        `https://${type}/${META_GRAPH_API_VERSION}/${postId}?fields=permalink&access_token=${
-          userToken || accessToken
-        }`
-      )
-    ).json();
-
     return [
       {
         id: commentPost.id,
         postId: commentId,
-        releaseURL: permalink,
+        // The permalink of the parent post. The comment is live: failing here
+        // would add it again
+        releaseURL: await this.igPermalink(
+          postId,
+          userToken || accessToken,
+          type,
+          integration
+        ),
         status: 'success',
       },
     ];
