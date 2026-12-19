@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  FIX: 832c886476a47c70c3f195fcb60b3a915b4dff40
+  FIX: aa91496932a73624551fd89fe6f455f6d72d61a6
   SOURCE: libraries apps
 
 jobs:
@@ -35,6 +35,11 @@ jobs:
         run: |
           git checkout -q 3917151b921d2ec7110ab5f4c39f616f04c470c4 -- $SOURCE
           if pnpm run test:kafo --verbose late-posts app-keys; then echo "::error::the tests pass without the fix"; exit 1; fi
+          git checkout -q HEAD -- $SOURCE
+      - name: With the first version of the fix (must fail)
+        run: |
+          git checkout -q 832c886476a47c70c3f195fcb60b3a915b4dff40 -- $SOURCE
+          if pnpm run test:kafo --verbose late-posts; then echo "::error::the tests pass without the fix"; exit 1; fi
           git checkout -q HEAD -- $SOURCE
       - name: After the fix (all fork tests)
         run: git diff --exit-code HEAD && pnpm run test:kafo --verbose
