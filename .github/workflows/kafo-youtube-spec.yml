@@ -1,0 +1,40 @@
+# One-off: the new YouTube tests against the code before the fix (must fail) and after it
+# (must pass), then every fork test. Runs only on pushes to its own branch. Never merged.
+name: Kafo YouTube spec
+
+on:
+  push:
+    branches:
+      - orchestrator/postiz-app-4/youtube-check
+    paths:
+      - .github/workflows/kafo-youtube-spec.yml
+
+permissions:
+  contents: read
+
+env:
+  FIX: c8a116de054c2a770c4f1e0748c0d7c546429a7c
+  SOURCE: libraries/nestjs-libraries/src/integrations/social/youtube.provider.ts
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FIX }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Before the fix (must fail)
+        run: |
+          git checkout -q HEAD~1 -- "$SOURCE"
+          if pnpm run test:kafo youtube.channel-owner; then echo "::error::the tests pass without the fix"; exit 1; fi
+          git checkout -q HEAD -- "$SOURCE"
+      - name: After the fix (all fork tests)
+        run: git diff --exit-code HEAD && pnpm run test:kafo --verbose
