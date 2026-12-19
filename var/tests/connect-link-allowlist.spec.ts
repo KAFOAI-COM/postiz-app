@@ -251,12 +251,14 @@ describe('IntegrationService.startConnectLink', () => {
     );
     const token = url.split('/').pop();
 
-    await expect(service.startConnectLink(token)).resolves.toEqual({
+    await expect(service.startConnectLink(token, 'browser-1')).resolves.toEqual({
       url: 'https://provider.example/oauth?state=state-1',
     });
     expect(values.get('organization:state-1')).toBe('org-1');
     expect(values.get('login:state-1')).toBe('pkce-verifier');
     expect(values.get('provider:state-1')).toBe('facebook');
+    // the browser that pressed continue, so it isn't asked to confirm again
+    expect(values.get('browser:state-1')).toBe('browser-1');
     expect(values.get('redirect:state-1')).toBe('https://business.example/finish/n1');
     expect(values.get('singlePage:state-1')).toBe('1');
   });
@@ -269,7 +271,7 @@ describe('IntegrationService.startConnectLink', () => {
       allowMultiple: true,
       redirectTo: 'business.example',
     });
-    await service.startConnectLink('multi');
+    await service.startConnectLink('multi', 'browser-1');
     expect(values.has('singlePage:state-1')).toBe(false);
     expect(values.get('redirect:state-1')).toBe('https://business.example/finish/n1');
   });
@@ -284,7 +286,7 @@ describe('IntegrationService.startConnectLink', () => {
     process.env.POSTIZ_OAUTH_RETURN_ORIGINS = 'https://second.example';
     store.set.mockClear();
 
-    await expect(service.startConnectLink(token)).rejects.toMatchObject({
+    await expect(service.startConnectLink(token, 'browser-1')).rejects.toMatchObject({
       message: 'Return URL is not allowed',
       status: 400,
     });
@@ -300,7 +302,7 @@ describe('IntegrationService.startConnectLink', () => {
       allowMultiple: false,
       redirectTo: 'evil.example',
     });
-    await expect(service.startConnectLink('legacy')).rejects.toMatchObject({
+    await expect(service.startConnectLink('legacy', 'browser-1')).rejects.toMatchObject({
       status: 400,
     });
     expect(provider.generateAuthUrl).not.toHaveBeenCalled();
@@ -309,7 +311,7 @@ describe('IntegrationService.startConnectLink', () => {
 
   it('starts a link without a redirect as before', async () => {
     seed('plain', { org: 'org-1', integration: 'facebook', allowMultiple: false });
-    await service.startConnectLink('plain');
+    await service.startConnectLink('plain', 'browser-1');
     expect(values.has('redirect:state-1')).toBe(false);
     expect(values.get('organization:state-1')).toBe('org-1');
   });
