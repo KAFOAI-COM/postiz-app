@@ -115,6 +115,11 @@ const activity = new PostActivity(
   null,
   temporal,
 );
+const open = (hours: number, runId: string) => ({
+  status: { name: 'RUNNING' },
+  startTime: new Date(Date.now() - hours * hour),
+  runId,
+});
 const notRunning = async () => {
   throw Object.assign(new Error(), { name: 'WorkflowNotFoundError' });
 };
@@ -215,7 +220,7 @@ describe('a post that waits for its platform', () => {
   });
 
   it('is given up when its run never ends, and cannot go out afterwards', async () => {
-    run = async () => ({ status: { name: 'RUNNING' }, runId: 'stuck' });
+    run = async () => open(61, 'stuck');
     posts = [late(61)];
     await sweep();
     expect(getHandle).toHaveBeenLastCalledWith('post_post', 'stuck');
@@ -238,7 +243,7 @@ describe('a post that waits for its platform', () => {
         state: 'QUEUE',
         publishDate: new Date(Date.now() + hour),
       });
-      run = async () => ({ status: { name: 'RUNNING' }, runId: 'new' });
+      run = async () => open(61, 'old');
       await sweep();
       expect(start).not.toHaveBeenCalled();
       expect(terminate).not.toHaveBeenCalled();
@@ -254,7 +259,7 @@ describe('a post that waits for its platform', () => {
         state: 'QUEUE',
         publishDate: new Date(Date.now() + hour),
       });
-      return { status: { name: 'RUNNING' }, runId: 'new' };
+      return open(61, 'old');
     };
     await sweep();
     expect(terminate).not.toHaveBeenCalled();
@@ -271,10 +276,20 @@ describe('a post that waits for its platform', () => {
   });
 
   it('is not given up while its run cannot be ended', async () => {
-    run = async () => ({ status: { name: 'RUNNING' } });
+    run = async () => open(61, 'stuck');
     terminate.mockRejectedValue(new Error('unavailable'));
     posts = [late(61)];
     await sweep();
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(changeState).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is left alone when it was queued again for the same date', async () => {
+    run = async () => open(0.1, 'new');
+    posts = [late(61)];
+    await sweep();
+    expect(terminate).not.toHaveBeenCalled();
     expect(changeState).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
   });

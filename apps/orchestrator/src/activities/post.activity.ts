@@ -28,6 +28,7 @@ import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webho
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { Context } from '@temporalio/activity';
 import { groupBy, partition, uniq } from 'lodash';
+import { WorkflowExecutionDescription } from '@temporalio/client';
 import { TypedSearchAttributes } from '@temporalio/common';
 import {
   organizationId,
@@ -110,8 +111,10 @@ function reanchorInterval(post: any) {
 const HOUR_MS = 60 * 60 * 1000;
 const LATE_NOTICE_MS = 3 * HOUR_MS;
 // A run that is still open after this is stuck. Well before MISSING_POSTS_DAYS,
-// when the sweep stops looking at the post.
+// when the sweep stops looking at the post. A younger run is not: the user can
+// have queued the late post again.
 const STUCK_POST_HOURS = 60;
+const STUCK_RUN_HOURS = 6;
 
 // missingPostWorkflow gives the search this many attempts of 10 minutes
 const SEARCH_ATTEMPTS = 3;
@@ -227,14 +230,19 @@ export class PostActivity {
       }
     });
 
-    await forEach(started, async (post) => {
-      if (lateBy(post) >= LATE_NOTICE_MS) {
-        await inTime(this.informLatePost(post), NOTICE_TIMEOUT_MS);
+    try {
+      for (const post of started) {
+        if (lateBy(post) >= LATE_NOTICE_MS) {
+          await inTime(this.informLatePost(post), NOTICE_TIMEOUT_MS);
+        }
+        if (post.intervalInDays) {
+          await inTime(this.informSkippedRepeat(post), NOTICE_TIMEOUT_MS);
+        }
       }
-      if (post.intervalInDays) {
-        await inTime(this.informSkippedRepeat(post), NOTICE_TIMEOUT_MS);
-      }
-    });
+    } catch (err) {
+      // the next ones would wait too, the search in an hour tries them again
+      console.error('Could not inform about all the late posts:', err);
+    }
 
     for (const list of Object.values(
       groupBy(tooLate, ({ integration }) => integration.id)
@@ -382,12 +390,9 @@ export class PostActivity {
     );
 
     const { workflow } = this._temporalService.client.getRawClient();
-    let status: string | undefined;
-    let runId: string | undefined;
+    let run: WorkflowExecutionDescription | undefined;
     try {
-      const run = await workflow.getHandle(`post_${post.id}`).describe();
-      status = run.status.name;
-      runId = run.runId;
+      run = await workflow.getHandle(`post_${post.id}`).describe();
     } catch (err) {
       if ((err as Error)?.name !== 'WorkflowNotFoundError') {
         throw err;
@@ -399,20 +404,23 @@ export class PostActivity {
       return;
     }
 
-    if (status === 'RUNNING') {
+    if (run?.status.name === 'RUNNING') {
       // an open run can still publish the post, look again in the next hour
-      if (lateBy(post) < STUCK_POST_HOURS * HOUR_MS) {
+      if (
+        lateBy(post) < STUCK_POST_HOURS * HOUR_MS ||
+        Date.now() - run.startTime.getTime() < STUCK_RUN_HOURS * HOUR_MS
+      ) {
         return;
       }
       // it is stuck, and the sweep soon stops looking at the post: end it, so it
       // does not try again after the user was told that the post failed
       await workflow
-        .getHandle(`post_${post.id}`, runId)
+        .getHandle(`post_${post.id}`, run.runId)
         .terminate('The post was given up');
     }
 
     // terminated: also by an attempt that could not save the error afterwards
-    const reason = ['RUNNING', 'TERMINATED'].includes(status)
+    const reason = ['RUNNING', 'TERMINATED'].includes(run?.status.name)
       ? 'its last try did not finish, it may already be published'
       : waiting;
     const error = `${LATE_POST_ERROR}${reason ? `: ${reason}` : ''}`;
