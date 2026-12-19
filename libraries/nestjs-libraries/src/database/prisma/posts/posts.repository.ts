@@ -120,6 +120,7 @@ export class PostsRepository {
       },
       select: {
         state: true,
+        publishDate: true,
       },
     });
   }
@@ -846,10 +847,21 @@ export class PostsRepository {
     });
   }
 
-  async changeState(id: string, state: State, err?: any, body?: any) {
+  // With waitingSince it fails, and changes nothing, when the post does not wait
+  // for that date any more: it was published or moved meanwhile
+  async changeState(
+    id: string,
+    state: State,
+    err?: any,
+    body?: any,
+    waitingSince?: Date
+  ) {
     const update = await this._post.model.post.update({
       where: {
         id,
+        ...(waitingSince
+          ? { state: 'QUEUE' as const, publishDate: waitingSince }
+          : {}),
       },
       data: {
         state,

@@ -16,9 +16,21 @@ const { searchForMissingThreeHoursPosts } = proxyActivities<PostActivity>({
   },
 });
 
+// A search that failed for good (the worker stopped during its last attempt) must
+// not end the hourly search: nothing starts it again before the backend restarts
+async function search() {
+  try {
+    await searchForMissingThreeHoursPosts();
+  } catch (err) {
+    if (!patched('missing-post-keep-searching')) {
+      throw err;
+    }
+  }
+}
+
 export async function missingPostWorkflow() {
   let loops = 0;
-  await searchForMissingThreeHoursPosts();
+  await search();
   while (true) {
     await sleep('1 hour');
 
@@ -30,6 +42,6 @@ export async function missingPostWorkflow() {
       return await continueAsNew<typeof missingPostWorkflow>();
     }
 
-    await searchForMissingThreeHoursPosts();
+    await search();
   }
 }

@@ -1534,8 +1534,20 @@ export class PostsService {
     return this._openaiService.separatePosts(content, len);
   }
 
-  async changeState(id: string, state: State, err?: any, body?: any) {
-    return this._postRepository.changeState(id, state, err, body);
+  async changeState(
+    id: string,
+    state: State,
+    err?: any,
+    body?: any,
+    waitingSince?: Date
+  ) {
+    return this._postRepository.changeState(
+      id,
+      state,
+      err,
+      body,
+      waitingSince
+    );
   }
 
   async changePostStatus(
