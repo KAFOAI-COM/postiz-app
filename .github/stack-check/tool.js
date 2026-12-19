@@ -15,6 +15,9 @@ const need = (ok, what) => { if (!ok) { console.log('WRONG', what); process.exit
     await t.start('missingPostWorkflow', { workflowId: id, taskQueue: 'main' });
     for (let i = 0; name === 'wait' && i < 60 && !(await state()).timers; i++) await new Promise((r) => setTimeout(r, 1000));
     console.log('search', JSON.stringify(await state())); }
+  if (cmd === 'third') { // returns the moment the third attempt runs (state 2 is started)
+    for (let i = 0; ; i++) { const [a] = (await t.getHandle(id).describe()).raw.pendingActivities || []; if (a?.attempt === 3 && a.state === 2) break; if (i > 9000) throw new Error('no third attempt'); await new Promise((r) => setTimeout(r, 200)); }
+    console.log('the third attempt runs'); }
   if (cmd === 'hourly') console.log(JSON.stringify(await state()));
   if (cmd === 'post') { const x = await find(); const run = await t.getHandle('post_' + x.id).describe().then((d) => d.status.name, (e) => e.name); console.log(name, x.state, run, x.error || ''); need(x.state === rest[0] && (!rest[1] || rest[1].split(',').includes(run)), `${name} is ${rest.join(' with its run ')}`); if (rest[2]) need((x.error || '').includes(rest[2]), `its error says: ${rest[2]}`); }
   if (cmd === 'notices') { const all = await p.notifications.findMany(); all.forEach((x) => console.log('NOTICE', x.content)); need(all.length === Number(name) && all.every((x) => x.content.includes(rest[0] || '')), `${name} notice(s) ${rest[0] || ''}`); }

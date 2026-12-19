@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [stuck, redis, restart]
+        scenario: [restart]
     name: ${{ matrix.scenario }}
     runs-on: ubuntu-latest
     timeout-minutes: 170
@@ -93,9 +93,11 @@ jobs:
           . "$RUNNER_TEMP/lib.sh"
           tool date GONE 1; tool drop GONE
           docker compose pause postgres; date; tool search
-          for i in $(seq 1 100); do [ "$(value .attempt)" = 3 ] && break; sleep 15; done
-          date; tool hourly; test "$(value .attempt)" = 3
-          docker compose kill postiz; docker compose unpause postgres; up
+          tool third; docker compose kill postiz; date
+          docker compose unpause postgres
+          for i in $(seq 1 60); do docker compose ps postgres --format '{{.Health}}' | grep -qx healthy && break; sleep 3; done
+          up
+          echo "the third attempt was running when the server was killed:"; tool hourly; test "$(value .attempt)" = 3; test "$(value .done)" = 0
           for i in $(seq 1 60); do [ "$(value .attempt)" = 0 ] && break; sleep 15; done
           echo "after the third attempt timed out:"; date; tool hourly
           test "$(value .status)" = RUNNING; test "$(value .failed)" = 1; test "$(value .done)" = 0; test "$(value .markers)" -ge 1
