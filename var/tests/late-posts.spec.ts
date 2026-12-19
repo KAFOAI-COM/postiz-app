@@ -21,12 +21,16 @@ const { PostActivity } = loadSource(
   },
 );
 const store = new Map<string, string>();
+let redis: Promise<void> | undefined;
 const { PostsService } = loadSource(
   'libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts',
   {
     '@gitroom/nestjs-libraries/redis/redis.service': {
       ioRedis: {
-        get: async (key: string) => store.get(key),
+        get: async (key: string) => {
+          await redis;
+          return store.get(key);
+        },
         set: async (...[key, value, , , mode]: string[]) => {
           if (mode === 'NX' && store.has(key)) return null;
           store.set(key, value);
@@ -105,6 +109,7 @@ beforeEach(() => {
   terminate.mockResolvedValue(undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
   store.clear();
+  redis = undefined;
   run = notRunning;
   current = undefined;
   notify.mockResolvedValue(undefined);
@@ -197,6 +202,15 @@ describe('a post that waits for its platform', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('says that it may be published when only its run was ended before', async () => {
+    store.set('waiting:channel', reason);
+    run = async () => ({ status: { name: 'TERMINATED' } });
+    posts = [late(61)];
+    await sweep();
+    expect(terminate).not.toHaveBeenCalled();
+    expect(changeState.mock.calls[0][2]).toContain('may already be published');
+  });
+
   it('is not given up while its run cannot be ended', async () => {
     run = async () => ({ status: { name: 'RUNNING' } });
     terminate.mockRejectedValue(new Error('unavailable'));
@@ -232,6 +246,27 @@ describe('the first date of a repeating post', () => {
   const first = (hours: number, more = {}) => [
     late(hours, { intervalInDays: 7, ...more }),
   ];
+
+  // the sweep started it after the date, so it waits for the next one
+  beforeEach(() => {
+    run = async () => ({ status: { name: 'RUNNING' }, startTime: new Date() });
+  });
+
+  it('is not reported while a run from before it still publishes', async () => {
+    posts = first(4);
+    run = async () => ({
+      status: { name: 'RUNNING' },
+      startTime: posts[0].createdAt,
+    });
+    await sweep();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('is reported when the post went out before and was moved', async () => {
+    posts = first(4, { publishedAt: new Date(Date.now() - 48 * hour) });
+    await sweep();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
 
   it('is reported once when it was missed, with the next one', async () => {
     store.set('waiting:channel', reason);
@@ -288,6 +323,27 @@ describe('the hourly search', () => {
     expect(changeState).toHaveBeenCalledTimes(2);
     expect(start).toHaveBeenCalledTimes(2);
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up a post once after Redis was down for several searches', async () => {
+    jest.useFakeTimers();
+    try {
+      let back: () => void;
+      redis = new Promise((resolve) => (back = resolve));
+      posts = [late(48)];
+      for (let i = 0; i < 3; i++) {
+        sweep();
+        await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
+      }
+      back();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(changeState).not.toHaveBeenCalled();
+      await sweep();
+      expect(changeState).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('ends before its activity times out when a call never answers', async () => {

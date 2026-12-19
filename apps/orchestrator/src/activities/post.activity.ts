@@ -175,49 +175,64 @@ export class PostActivity {
   }
 
   private async startMissingPosts(until: number) {
-    const failed: { post: LatePost; error: string }[] = [];
+    const posts = await this._postService.searchForMissingThreeHoursPosts();
     let problem: unknown;
 
-    for (const post of await this._postService.searchForMissingThreeHoursPosts()) {
-      // this attempt was given up, the next one goes on with the other posts
-      if (Date.now() >= until) {
-        break;
+    for (const list of Object.values(
+      groupBy(posts, ({ integration }) => integration.id)
+    )) {
+      const errors: string[] = [];
+      for (const post of list) {
+        // this attempt was given up, the next one starts over
+        if (Date.now() >= until) {
+          break;
+        }
+
+        // one post must not keep the sweep from the others
+        try {
+          const error = await this.startMissingPost(post, until);
+          if (error) {
+            errors.push(error);
+          }
+        } catch (err) {
+          console.error(`Could not start the missing post ${post.id}:`, err);
+          problem = err;
+        }
       }
 
-      // one post must not keep the sweep from the others
-      try {
-        const error = await this.startMissingPost(post);
-        if (error) {
-          failed.push({ post, error });
-        }
-      } catch (err) {
-        console.error(`Could not start the missing post ${post.id}:`, err);
-        problem = err;
+      if (errors.length) {
+        await this.informFailedPosts(list[0], errors);
       }
     }
 
-    await this.informFailedPosts(failed);
     if (problem) {
       throw problem;
     }
   }
 
   // Returns the error of a post that was given up
-  private async startMissingPost(post: LatePost) {
-    // the list can be long, the post may have been published since it was loaded
-    const current = await this._postService.getPostState(post.id);
-    if (current?.state !== 'QUEUE') {
-      return;
-    }
-
+  private async startMissingPost(post: LatePost, until: number) {
     // the date of a repeating post is the one of its first run and says
     // nothing about how late it is, see reanchorInterval
     const late = post.intervalInDays
       ? 0
       : Date.now() - new Date(post.publishDate).getTime();
+    const giveUp = late >= LATE_POST_HOURS * HOUR_MS;
 
-    if (late >= LATE_POST_HOURS * HOUR_MS) {
-      return this.failLatePost(post, late);
+    // read before the state: it waits for as long as Redis is down, and the next
+    // attempts may have given up the post since
+    const reason = giveUp
+      ? await this._postService.getWaitingReason(post.integration.id)
+      : null;
+
+    // the list can be long, the post may have been published since it was loaded
+    const current = await this._postService.getPostState(post.id);
+    if (current?.state !== 'QUEUE' || Date.now() >= until) {
+      return;
+    }
+
+    if (giveUp) {
+      return this.failLatePost(post, late, reason);
     }
 
     await this._temporalService.client
@@ -290,7 +305,8 @@ export class PostActivity {
   private async informSkippedRepeat(post: LatePost) {
     const first = new Date(post.publishDate).getTime();
     if (
-      post.publishedAt ||
+      // an older date means that it was moved to a new first date
+      new Date(post.publishedAt || 0).getTime() >= first ||
       // made with a date in the past: it never had to go out on that date
       new Date(post.createdAt).getTime() > first ||
       Date.now() - first < LATE_NOTICE_MS
@@ -300,7 +316,14 @@ export class PostActivity {
 
     const { id, name, providerIdentifier } = post.integration;
     try {
+      // a run from before that moment does not wait for the next date, it still
+      // publishes the first one
+      const { startTime } = await this._temporalService.client
+        .getRawClient()
+        .workflow.getHandle(`post_${post.id}`)
+        .describe();
       if (
+        startTime.getTime() <= first + REANCHOR_GRACE_MS ||
         !(await this._postService.firstNotice(
           `skipped:${post.id}:${first}`,
           MISSING_POSTS_DAYS * 24 * 60 * 60
@@ -326,32 +349,37 @@ export class PostActivity {
     }
   }
 
-  private async failLatePost(post: LatePost, late: number) {
+  private async failLatePost(
+    post: LatePost,
+    late: number,
+    waiting: string | null
+  ) {
     const run = this._temporalService.client
       .getRawClient()
       .workflow.getHandle(`post_${post.id}`);
-    let running = false;
+    let status: string | undefined;
     try {
-      running = (await run.describe()).status.name === 'RUNNING';
+      status = (await run.describe()).status.name;
     } catch (err) {
       if ((err as Error)?.name !== 'WorkflowNotFoundError') {
         throw err;
       }
     }
 
-    if (running) {
+    if (status === 'RUNNING') {
       // an open run can still publish the post, look again in the next hour
       if (late < STUCK_POST_HOURS * HOUR_MS) {
         return;
       }
-      // it is stuck, and the sweep soon stops looking at the post: end it, so
-      // the post cannot go out after the user was told that it failed
+      // it is stuck, and the sweep soon stops looking at the post: end it, so it
+      // does not try again after the user was told that the post failed
       await run.terminate('The post was given up');
     }
 
-    const reason = running
+    // terminated: also by an attempt that could not save the error afterwards
+    const reason = ['RUNNING', 'TERMINATED'].includes(status)
       ? 'its last try did not finish, it may already be published'
-      : await this._postService.getWaitingReason(post.integration.id);
+      : waiting;
     const error = `${LATE_POST_ERROR}${reason ? `: ${reason}` : ''}`;
 
     await this._postService.changeState(post.id, 'ERROR', error, post);
@@ -359,29 +387,27 @@ export class PostActivity {
   }
 
   // One notice for each channel, however many of its posts were given up
-  private async informFailedPosts(failed: { post: LatePost; error: string }[]) {
-    for (const list of Object.values(
-      groupBy(failed, ({ post }) => post.integration.id)
-    )) {
-      const { integration, organizationId: orgId } = list[0].post;
-      const { name, providerIdentifier } = integration;
-      const errors = uniq(list.map(({ error }) => error)).join('. ');
-      const posts = list.length > 1 ? `${list.length} posts` : 'your post';
-      try {
-        await this._notificationService.inAppNotification(
-          orgId,
-          `We couldn't publish ${posts} to ${providerIdentifier} for ${name}`,
-          `We couldn't publish ${posts} to ${providerIdentifier} for ${name}. ${errors}. Please check the channel first, and only schedule again what is not there.`,
-          true,
-          false,
-          'fail'
-        );
-      } catch (err) {
-        console.error(
-          `Could not inform about the failed posts of integration ${integration.id}:`,
-          err
-        );
-      }
+  private async informFailedPosts(post: LatePost, errors: string[]) {
+    const { id, name, providerIdentifier } = post.integration;
+    const posts = errors.length > 1 ? `${errors.length} posts` : 'your post';
+    try {
+      await this._notificationService.inAppNotification(
+        post.organizationId,
+        `We couldn't publish ${posts} to ${providerIdentifier} for ${name}`,
+        `We couldn't publish ${posts} to ${providerIdentifier} for ${name}. ${uniq(
+          errors
+        ).join(
+          '. '
+        )}. Please check the channel first, and only schedule again what is not there.`,
+        true,
+        false,
+        'fail'
+      );
+    } catch (err) {
+      console.error(
+        `Could not inform about the failed posts of integration ${id}:`,
+        err
+      );
     }
   }
 
